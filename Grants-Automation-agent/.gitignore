@@ -1,0 +1,15 @@
+Target/
+.classpath
+.project
+.settings/
+# Maven build output
+target/
+
+# Test reports
+test-output/
+
+# Playwright authentication state
+playwright/.auth/
+
+# Temporary backup file
+.gitignore.save

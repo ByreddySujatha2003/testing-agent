@@ -194,6 +194,11 @@ class ChatTests(unittest.TestCase):
 
 
 class RunnerTests(unittest.TestCase):
+    def test_runner_uses_bundled_java_project_by_default(self):
+        project = Path(__file__).resolve().parents[2] / "Grants-Automation-agent"
+        self.assertEqual(Runner(Catalog(), {}).repo, project)
+        self.assertTrue((project / "pom.xml").is_file())
+
     def test_browser_is_visible_for_agent_runs_even_with_headless_override(self):
         suite = {"id": "demo.check", "class": "tests.HomeTest", "method": "loadHome", "invocations": 1}
         for configured in (None, "true"):

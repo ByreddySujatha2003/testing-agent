@@ -42,9 +42,9 @@ New demo captures show the full Grants page with the test record visible. They c
 
 ## Prerequisites
 
-Run the agent from this folder with Python 3.10 or later, Maven, Java 17, and Chromium for the Playwright Java version used by Grants-Automation. The original Java tests live at `~/eclipse-workspace/Grants-Automation` by default. Set `GRANTS_REPO` if the checkout moves.
+Run the agent from this folder with Python 3.10 or later, Maven, Java 17, and Chromium for the Playwright Java version used by Grants-Automation. The runner uses the bundled [Grants-Automation-agent](../Grants-Automation-agent) project by default. Set `GRANTS_REPO` to an absolute path to use a different Java checkout.
 
-Each execution stages the relevant Java sources and POM in a temporary Maven project. The agent reuses ProjectTest and its page objects from the checkout, adds the rename-persistence method from `java/project-rename.inc`, and supplies its own QA login, authentication and reporting integration. Maven compiles the staged sources and runs only the catalog's method. The main Grants-Automation checkout remains available for your existing Eclipse and Maven workflows.
+Each execution stages the relevant Java sources and POM in a temporary Maven project. The agent reuses ProjectTest and its page objects, adds the rename-persistence method from `java/project-rename.inc`, and supplies its own QA login, authentication and reporting integration. Maven compiles the staged sources and runs only the catalog's method.
 
 ## Start with Gemma
 

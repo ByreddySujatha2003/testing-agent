@@ -58,7 +58,7 @@ class Runner:
         self.retained_storage = retained_storage or self.storage / "kept-clients"
         self.auth_storage = auth_storage or self.storage / "auth"
         self.client_override = client_override
-        self.repo = Path(self.base_env.get("GRANTS_REPO") or Path.home() / "eclipse-workspace" / "Grants-Automation").expanduser()
+        self.repo = Path(self.base_env.get("GRANTS_REPO") or APP_ROOT.parent / "Grants-Automation-agent").expanduser()
 
     def environment(self):
         env = dict(self.base_env)

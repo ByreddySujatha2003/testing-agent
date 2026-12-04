@@ -4,14 +4,13 @@ The [Grants QA agent](grants-qa-agent/README.md) provides a browser and terminal
 
 ## Open on another laptop
 
-Clone this repository and [Grants Automation](https://github.com/ByreddySujatha2003/grants-automation-backup) into the same parent directory. In VS Code, open the `testing-agent` folder.
+Clone this repository and open the `testing-agent` folder in VS Code. The Java tests, page objects, and fixtures are included in [Grants-Automation-agent](Grants-Automation-agent). The runner uses that folder by default.
 
 For local runs, install Python 3.10 or later, Java 17, Maven, and the Chromium browser for Playwright Java. Use macOS or Linux for the runner, or run it inside WSL on Windows.
 
-From the root of `testing-agent`, point the agent at the Java checkout and set your local QA origin.
+From the root of `testing-agent`, set your local QA origin and start the agent.
 
 ```sh
-export GRANTS_REPO="$(cd ../grants-automation-backup && pwd)"
 export GRANTS_URL='https://qa.example.test'
 cd grants-qa-agent
 python3 -m qa_agent --web
