@@ -1,0 +1,176 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Grants QA · Test workspace</title>
+  <link rel="stylesheet" href="/app.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="identity">
+      <span class="brand-mark" aria-hidden="true">G</span>
+      <div><strong>Grants QA</strong><span>Live application checks</span></div>
+    </div>
+    <div class="header-actions">
+      <div class="provider" id="provider" aria-live="polite">Connecting to local agent</div>
+      <div class="auth">
+        <div class="auth-indicator" aria-hidden="true"></div>
+        <div class="auth-state">
+          <strong>Testing as</strong>
+          <span id="auth-status">Checking setup</span>
+        </div>
+        <button type="button" class="primary" id="auth-button">Use my Grants account</button>
+      </div>
+    </div>
+  </header>
+  <main class="workspace">
+    <aside class="catalog panel" aria-labelledby="suite-heading">
+      <div class="panel-heading">
+        <h2 id="suite-heading">What we can check</h2>
+        <span id="suite-count" class="count" hidden></span>
+      </div>
+      <div class="suite-filter"><input type="search" id="suite-search" placeholder="Find a check…" aria-label="Search checks"></div>
+      <div id="suites" class="suite-list"></div>
+    </aside>
+
+    <section class="chat panel" aria-labelledby="chat-heading">
+      <div class="panel-heading chat-heading">
+        <h1 id="chat-heading">Ask Grants QA</h1>
+        <div class="chat-actions">
+          <button type="button" class="quiet-button" id="last-button">Last result</button>
+          <button type="button" class="quiet-button" id="rerun-button">Rerun failed</button>
+        </div>
+      </div>
+      <div class="conversation" id="conversation">
+        <div class="welcome" id="welcome">
+          <div class="welcome-mark" aria-hidden="true"><span>✓</span></div>
+          <h2>See Grants in action</h2>
+          <p>Ask what you want checked. The agent tries it in Grants and shows what happened.</p>
+          <div class="suggestions">
+            <button type="button" data-prompt="Create client">
+              <strong>Create a client</strong><span>Enter the client details and keep the saved record.</span>
+            </button>
+            <button type="button" data-prompt="Can you test creating a new project?">
+              <strong>Create a project</strong><span>See a sample project appear under the QA client.</span>
+            </button>
+            <button type="button" data-prompt="Can you test whether changing a project’s name sticks?">
+              <strong>Rename a project</strong><span>See the new name stay after reopening the list.</span>
+            </button>
+          </div>
+        </div>
+        <div id="messages" class="messages" role="log" aria-label="QA conversation"></div>
+      </div>
+      <form class="composer" id="composer">
+        <label for="message" class="sr-only">Ask the QA agent</label>
+        <div class="composer-field">
+          <textarea id="message" name="message" rows="2" maxlength="2000" placeholder="Ask the agent to test a flow…" required></textarea>
+          <button type="submit" id="send" class="primary">Send</button>
+        </div>
+        <div class="composer-meta"><span>Enter to send · Shift + Enter for a new line</span><span id="activity" role="status"></span></div>
+      </form>
+    </section>
+
+    <aside class="runs panel" aria-labelledby="runs-heading">
+      <div class="panel-heading"><h2 id="runs-heading">Recent results</h2><button type="button" class="quiet-button" id="refresh-runs">Refresh</button></div>
+      <div class="runs-body">
+        <div id="run-detail" class="run-detail" aria-live="polite"></div>
+        <section class="kept-clients" id="kept-clients" aria-labelledby="kept-heading" hidden>
+          <h3 id="kept-heading">Kept clients</h3>
+          <div id="kept-list"></div>
+        </section>
+        <div id="run-list" class="run-list"></div>
+      </div>
+    </aside>
+  </main>
+  <dialog class="account-dialog" id="account-dialog" aria-labelledby="account-heading">
+    <div class="panel-heading">
+      <h2 id="account-heading">Choose a Grants account</h2>
+      <button type="button" class="quiet-button" id="close-account">Close</button>
+    </div>
+    <div class="account-options">
+      <form id="personal-form" class="account-option">
+        <h3>Your Grants account</h3>
+        <p>Use your account for tests in this browser session.</p>
+        <label for="personal-email">Grants email</label>
+        <input type="email" id="personal-email" maxlength="254" autocomplete="username" required>
+        <label for="personal-password">Grants password</label>
+        <input type="password" id="personal-password" maxlength="1024" autocomplete="current-password" required>
+        <button type="submit" class="primary">Sign in with my account</button>
+      </form>
+      <section class="account-option">
+        <h3>Configured QA account</h3>
+        <p>Use the account saved on this Mac.</p>
+        <button type="button" class="quiet-button" id="use-default">Use configured account</button>
+      </section>
+      <form id="client-form" class="account-option">
+        <h3>QA client for project checks</h3>
+        <p id="client-help">Create or choose a dedicated QA client in Grants. Enter its exact name here or leave it blank to use the default.</p>
+        <label for="test-client">QA client name</label>
+        <input id="test-client" maxlength="200" autocomplete="off" aria-describedby="client-help">
+        <button type="submit" class="quiet-button">Save client choice</button>
+      </form>
+    </div>
+  </dialog>
+  <dialog class="account-dialog proof-dialog" id="proof-dialog" aria-labelledby="proof-heading">
+    <div class="panel-heading">
+      <h2 id="proof-heading">Test screenshot</h2>
+      <button type="button" class="quiet-button" id="close-proof">Close</button>
+    </div>
+    <div class="proof-content">
+      <p id="proof-caption"></p>
+      <img id="proof-preview" alt="Grants test screenshot">
+    </div>
+  </dialog>
+  <template id="client-create-template">
+    <form class="client-create-form" aria-label="Create a Grants client">
+      <div class="client-create-heading">
+        <h3>Create a client</h3>
+        <span>Kept after saving</span>
+      </div>
+      <label>Client name
+        <input name="name" maxlength="200" required>
+      </label>
+      <label>Recipient organization
+        <input name="organization" maxlength="200" required>
+      </label>
+      <label>Street address
+        <input name="address" maxlength="200" required>
+      </label>
+      <label>City, state and ZIP
+        <input name="location" placeholder="Springfield, IL 62701" maxlength="200" required>
+      </label>
+      <label>Client description <span class="client-optional">Optional</span>
+        <textarea name="description" rows="2" maxlength="500"></textarea>
+      </label>
+      <div class="client-create-actions">
+        <button type="submit" class="primary">Create client</button>
+        <button type="button" class="quiet-button cancel-client-create">Cancel</button>
+      </div>
+    </form>
+  </template>
+  <template id="client-delete-template">
+    <form class="client-create-form" aria-label="Find client to delete">
+      <h3>Find client to delete</h3>
+      <label>Exact client name
+        <input name="name" maxlength="200" required>
+      </label>
+      <div class="client-create-actions">
+        <button type="submit" class="primary">Find client</button>
+        <button type="button" class="quiet-button cancel-client-create">Cancel</button>
+      </div>
+    </form>
+  </template>
+  <template id="client-delete-confirm-template">
+    <form class="client-create-form" aria-label="Confirm client deletion">
+      <h3>Delete this client from Grants?</h3>
+      <p class="client-delete-name"></p>
+      <div class="client-create-actions">
+        <button type="submit" class="primary danger-button">Confirm deletion</button>
+        <button type="button" class="quiet-button cancel-client-create">Cancel</button>
+      </div>
+    </form>
+  </template>
+</body>
+</html>
