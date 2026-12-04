@@ -16,6 +16,10 @@ public class AuthenticatedBaseTest extends BaseTest {
         try {
             QaEnvironment.assertDashboard(page);
         } catch (AssertionError error) {
+            String path = java.net.URI.create(page.url()).getPath();
+            if (path != null && path.matches("/(login|session-expired)/?")) {
+                throw new IllegalStateException("QA_AUTH_EXPIRED", error);
+            }
             throw new IllegalStateException("QA_AUTH_INVALID", error);
         }
         recordStep("Opened the Grants dashboard with the selected account.");

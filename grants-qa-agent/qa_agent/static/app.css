@@ -266,7 +266,9 @@ button:focus-visible, a:focus-visible, textarea:focus-visible { outline: 2px sol
 .suite-filter { padding: 12px 11px 0; }
 .suite-filter input { width: 100%; padding: 8px; font: inherit; font-size: 14px; border: 1px solid var(--line); border-radius: 8px; }
 .suite-section { border-bottom: 1px solid var(--line); padding: 5px 0; }
-.suite-section summary { cursor: pointer; padding: 9px 6px; font-size: 14px; font-weight: 650; }
+.suite-section summary, .suite-section > h3 { padding: 9px 6px; font-size: 14px; font-weight: 650; }
+.suite-section summary { cursor: pointer; }
+.suite-section > h3 { margin: 0; }
 .suite-section summary span { margin-left: 2px; }
 .suite-section summary small { color: var(--muted); float: right; font-size: 12px; }
 .suite-section .suite { padding: 8px 6px; }
@@ -296,6 +298,11 @@ button:focus-visible, a:focus-visible, textarea:focus-visible { outline: 2px sol
 .technical { border-top: 1px solid var(--line); margin-top: 14px; padding-top: 10px; }
 .technical summary { cursor: pointer; color: var(--muted); font-size: 13px; margin-bottom: 8px; }
 
+.run-steps { margin-top: 10px; padding: 8px; border: 1px solid var(--line); border-radius: 8px; }
+.run-steps summary { cursor: pointer; font-size: 14px; font-weight: 650; }
+.run-steps ol { padding-left: 22px; margin: 8px 0 2px; }
+.run-steps li { margin: 5px 0; font-size: 13px; line-height: 1.45; }
+
 .client-create-form {
   width: min(480px, 100%);
   padding: 15px;
@@ -310,7 +317,8 @@ button:focus-visible, a:focus-visible, textarea:focus-visible { outline: 2px sol
 .client-create-heading h3 { margin: 0; font-size: 16px; }
 .client-create-heading span { color: var(--muted); font-size: 12px; }
 .client-create-form label { display: grid; gap: 5px; font-size: 14px; font-weight: 630; }
-.client-create-form input, .client-create-form textarea {
+.client-locality { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr) minmax(0, 1fr); gap: 8px; }
+.client-create-form input, .client-create-form textarea, .client-create-form select {
   font: inherit;
   font-weight: 400;
   width: 100%;
@@ -320,13 +328,17 @@ button:focus-visible, a:focus-visible, textarea:focus-visible { outline: 2px sol
   background: #fdfcff;
 }
 .client-create-form textarea { resize: vertical; }
+.project-dates { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.project-dates label { align-content: start; }
+.project-create-form input:disabled { opacity: .55; }
 .client-optional { color: var(--muted); font-size: 12px; font-weight: 400; }
 .client-create-actions { display: flex; gap: 8px; align-items: center; }
-
-.run-steps { margin-top: 10px; padding: 8px; border: 1px solid var(--line); border-radius: 8px; }
-.run-steps summary { cursor: pointer; font-size: 14px; font-weight: 650; }
-.run-steps ol { padding-left: 22px; margin: 8px 0 2px; }
-.run-steps li { margin: 5px 0; font-size: 13px; line-height: 1.45; }
-.client-create-form h3, .client-delete-name { margin: 0; }
-.danger-button { background: #84253f; }
-.danger-button:hover { background: #692035; }
+.client-create-choices { flex-wrap: wrap; margin-top: 8px; }
+.client-action-form { width: min(480px, 100%); margin-top: 8px; }
+.client-action-form fieldset { min-width: 0; margin: 0; padding: 8px; border: 1px solid var(--line); border-radius: 10px; }
+.client-action-form legend { padding-inline: 4px; font-size: 13px; font-weight: 630; }
+.client-picker-list { display: grid; gap: 4px; max-height: 230px; overflow: auto; overscroll-behavior: contain; }
+.client-picker-option { display: flex; align-items: start; gap: 8px; padding: 6px; font-size: 14px; overflow-wrap: anywhere; }
+.client-picker-option input { flex-shrink: 0; margin-top: 3px; }
+.client-picker-option small { display: block; color: var(--muted); margin-top: 3px; }
+.client-results-list { padding-inline-start: 22px; font-size: 13px; }

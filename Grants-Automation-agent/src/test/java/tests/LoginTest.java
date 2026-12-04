@@ -1,9 +1,13 @@
 package tests;
+import static com.microsoft.playwright.assertions.PlaywrightAssertions.assertThat;
+
+import java.util.regex.Pattern;
+
 import org.testng.Assert;
 import org.testng.annotations.Test;
 //import com.microsoft.playwright.Page;
 import base.BaseTest;
-//import pages.ForgotPage;
+import pages.ForgotPage;
 import pages.LoginPage;
 public class LoginTest extends BaseTest{
 	String email="qa-user1@example.test";
@@ -24,7 +28,7 @@ public class LoginTest extends BaseTest{
     public void emptyPasswordTest() {
     	page.navigate("https://qa.example.test/login");
     	LoginPage loginpage=new LoginPage(page);
-    	loginpage.enterEmail(email);
+        loginpage.enterEmail("qa-user@example.test");
     	loginpage.clickSignIn();
     	page.waitForTimeout(2000);
     	String error=loginpage.getPasswordRequiredError();
@@ -36,7 +40,7 @@ public class LoginTest extends BaseTest{
     public void  emptyEmailTest() {
     	page.navigate("https://qa.example.test/login");
     	LoginPage loginpage=new LoginPage(page);
-    	loginpage.enterPassword(pass);
+        loginpage.enterPassword("ExamplePassword123!");
     	loginpage.clickSignIn();
     	page.waitForTimeout(2000);
     	String error=loginpage.getEmailRequiredError();
@@ -89,11 +93,10 @@ public class LoginTest extends BaseTest{
     	Assert.assertEquals(passworderror, "Password is required");
     }
     @Test
-    public void forgotPasswordButton() {
-    	page.navigate("https://qa.example.test/login");
-    	LoginPage loginpage=new LoginPage(page);
-    	loginpage.clickForgotButton();
-    	Assert.assertTrue(page.getByText("Forgot Password?").isVisible());
+    public void openforgotPassword() {
+        page.navigate("https://qa.example.test/login");
+        new LoginPage(page).clickForgotButton();
+        assertThat(page).hasURL(Pattern.compile("/forgot-password/?$"));
+        assertThat(new ForgotPage(page).emailInput()).isVisible();
     }
 }
-    

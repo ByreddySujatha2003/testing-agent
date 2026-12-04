@@ -17,11 +17,14 @@ from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit
+from weakref import WeakValueDictionary, finalize
 
-from .catalog import CLIENT_DELETE_FORM_ID, CLIENT_FORM_ID, LEGACY_CLIENT_CREATION_IDS, Catalog
-from .chat import CLIENT_FORM_PROMPT, Chat, client_creation_approach, named_delete_request
+from .catalog import (CLIENT_CREATE_ID, CLIENT_DELETE_FORM_ID, CLIENT_EDIT_ID, CLIENT_FORM_ID, LEGACY_CLIENT_CREATION_IDS,
+                      PROJECT_EDIT_ID, PROJECT_RENAME_CHECK_ID, Catalog)
+from .chat import Chat, client_creation_approach, kept_delete_request, named_delete_request, project_creation_request
 from .model_client import ModelClient, ProviderError
-from .runner import NAMED_CLIENT_ACTIONS, Runner
+from .runner import (CLIENT_EDIT_FORM, CREATE_PROJECT, LIST_CLIENTS, NAMED_CLIENT_ACTIONS, PROJECT_EDIT_FORM,
+                     PROJECT_FORM, PROJECT_LIST, Runner)
 
 STATIC = Path(__file__).with_name("static")
 ASSETS = {
@@ -32,6 +35,7 @@ ASSETS = {
 RUN_FIELDS = (
     "run_id", "suite_id", "selector", "outcome", "detail", "stage",
     "elapsed_seconds", "counts", "cleanup", "rerun_of", "sample_client", "sample_state", "full_page_proof", "client_name", "steps",
+    "validation_messages", "client_deletions", "project_name",
 )
 ARTIFACT_NAMES = {
     "testng-results.xml": "TestNG report",
@@ -41,7 +45,33 @@ ARTIFACT_NAMES = {
 MODEL_API_PATH = "/v1/chat/completions"
 SESSION_COOKIE = "grants_qa_session"
 SESSION_IDLE_SECONDS = 8 * 60 * 60
-REAUTHENTICATE = "Sign in again with your Grants account, or explicitly choose the configured account."
+REAUTHENTICATE = "Sign in again using Switch account at the top of Grants QA."
+CLIENT_CREATE_LABELS = {
+    "client name": "name", "recipient organization": "organization", "street address": "address",
+    "city": "city", "state": "state", "zip": "zip", "zip code": "zip", "zipcode": "zip",
+    "description": "description", "client description": "description",
+}
+CLIENT_CREATE_QUESTION = "How would you like to fill the client details?"
+_AUTO_CLIENT_ANSWER = re.compile(
+    r"(?:please\s+)?(?:1|auto|automatically|auto[ -]generate(?:\s+(?:the\s+)?(?:values|fields|details|inputs))?|"
+    r"auto[ -]create(?:\s+(?:the\s+)?client)?|(?:you\s+)?generate(?:\s+(?:the|all|test|sample)\s+)?"
+    r"(?:\s*(?:values|fields|details|inputs|them))?|use\s+(?:the\s+)?(?:predefined|default|sample|test)"
+    r"(?:\s+(?:values|fields|details|inputs))?|(?:you\s+)?fill\s+(?:it|them|the fields)\s+(?:in\s+)?for me)"
+    r"(?:\s+for me|\s+please)?"
+)
+_MANUAL_CLIENT_ANSWER = re.compile(
+    r"\b(?:manual(?:ly)?|my own|(?:i will|i'll|i want to|i prefer to|i'd like to|let me) (?:fill|enter|provide|give|supply)|"
+    r"enter (?:my|the) details|give inputs|open the form|show the form|provide inputs)\b"
+)
+_NAMED_CLIENT_EDIT = re.compile(
+    r"(?:(?:please|can you|could you)\s+)?(?:edit|update|rename)\s+(?:(?:a|the)\s+)?client(?:\s+details)?"
+    r"(?:\s+(?:named|called))?(?:\s+(.+?))?[?.!]*$", re.IGNORECASE,
+)
+_PROJECT_EDIT_REQUEST = re.compile(
+    r"(?:(?:please|can you|could you|test|check|verify)\s+)*"
+    r"(?:(?:edit|update|rename)\s+(?:(?:a|an|the)\s+)?project(?:\s+details)?|project edit)[?.!]*$",
+    re.IGNORECASE,
+)
 
 
 class WebAccess:
@@ -71,22 +101,29 @@ class WebAccess:
 
 class BrowserSession:
     def __init__(self, app, browser_id):
+        self.app = app
         self.default_runner = app.runner
-        self.runner = app.runner
         self.browser_id = browser_id
         self.browser_dir = app.runner.storage / "browsers" / browser_id
         self.personal_preference = self.browser_dir / "personal"
-        self.chat = Chat(app.catalog, self.runner, app.model, include_evidence=False, browser_id=browser_id)
-        self.private_dir = None
+        self.personal_auth = None
+        self.turn_lock = threading.Lock()
         self.client_override = None
-        self.client_form = None
-        self.delete_form = None
-        self.delete_target = None
+        self.runner = self.configured_runner()
+        self.chat = Chat(app.catalog, self.runner, app.model, include_evidence=False, browser_id=browser_id)
+        self.client_choice = None
+        self.client_action = None
         self.last_seen = time.monotonic()
+
+    def configured_runner(self):
+        return Runner(self.app.catalog, self.default_runner.base_env, self.browser_dir / "configured",
+                      self.client_override, self.browser_dir / "kept-clients", self.default_runner.auth_storage,
+                      auth_lock=self.default_runner.auth_lock,
+                      reservation_storage=self.default_runner.reservation_storage)
 
     @property
     def needs_personal_login(self):
-        return self.private_dir is None and self.personal_preference.is_file()
+        return self.personal_auth is None and self.personal_preference.is_file()
 
     def require_selected_account(self):
         if self.needs_personal_login:
@@ -96,50 +133,68 @@ class BrowserSession:
         env = self.default_runner.environment()
         env["GRANTS_URL"] = self.default_runner._origin(env)
         env.update(GRANTS_EMAIL=email, GRANTS_PASSWORD=password)
+        auth = self.app.personal_session(env)
         self.use_default()
-        self.private_dir = tempfile.TemporaryDirectory(prefix="grants-qa-personal-")
+        self.personal_auth = auth
         identity = hashlib.sha256(f'{env["GRANTS_URL"]}\n{email.casefold()}'.encode()).hexdigest()
         self.browser_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
         self.personal_preference.touch(mode=0o600)
         self.runner = Runner(self.chat.catalog, env, self.browser_dir / identity, self.client_override,
-                             self.default_runner.retained_storage, Path(self.private_dir.name) / "auth")
+                             self.browser_dir / "kept-clients", auth.storage, auth_lock=auth.state_lock,
+                             reservation_storage=self.default_runner.reservation_storage)
         self.chat.runner = self.runner
 
     def expire_auth(self):
-        if self.private_dir is not None:
-            self.private_dir.cleanup()
-            self.private_dir = None
+        self.personal_auth = None
 
     def use_default(self):
         self.chat.env = None
         self.chat.last_runs = []
         self.chat.private_run_ids.clear()
-        self.client_form = None
-        self.delete_form = None
-        self.delete_target = None
+        self.client_choice = None
+        self.client_action = None
         self.expire_auth()
         self.personal_preference.unlink(missing_ok=True)
-        self.use_client(self.client_override)
+        self.runner = self.configured_runner()
+        self.chat.runner = self.runner
 
     def use_client(self, client):
         self.client_override = client or None
-        if self.private_dir is not None:
-            self.runner.client_override = self.client_override
-        elif self.client_override:
-            self.runner = Runner(self.chat.catalog, self.default_runner.base_env,
-                                 self.default_runner.storage, self.client_override,
-                                 self.default_runner.retained_storage)
-        else:
-            self.runner = self.default_runner
-        self.chat.runner = self.runner
+        self.runner.client_override = self.client_override
 
     def turn(self, text):
         self.require_selected_account()
+        if text == "/auth":
+            return self.sign_in(refresh=True)
         self.chat.env = self.runner.environment()
         try:
             return self.chat.turn(text)
         finally:
             self.chat.env = None
+
+    def sign_in(self, refresh=False):
+        auth = self.personal_auth or self.app.configured_auth
+        settings = self.runner.environment()
+        key = self.app.credential_key(settings)
+        with auth.login_lock:
+            if not refresh and auth.verified_key == key and self.runner.has_saved_auth(settings):
+                return "Passed · Grants account sign-in\nReused the active Grants session for this account."
+            run_id = self.runner.refresh_auth()
+            if self.runner.get_run_result(run_id)["outcome"] == "passed":
+                auth.verified_key = key
+            return self.chat.command(f"/result {run_id}")
+
+
+class AccountAuth:
+    def __init__(self, storage=None, state_lock=None):
+        if storage is None:
+            directory = tempfile.TemporaryDirectory(prefix="grants-qa-account-")
+            finalize(self, directory.cleanup)
+            storage = Path(directory.name) / "auth"
+        self.storage = storage
+        self.state_lock = state_lock or threading.Lock()
+        self.login_lock = threading.Lock()
+        self.verified_key = None
 
 
 class WebApp:
@@ -149,9 +204,29 @@ class WebApp:
         self.model = model if model is not None else ModelClient()
         self.sessions = {}
         self.session_lock = threading.Lock()
-        self.turn_lock = threading.Lock()
+        self.configured_auth = AccountAuth(self.runner.auth_storage, self.runner.auth_lock)
+        self.personal_auth = WeakValueDictionary()
+        self.auth_registry_lock = threading.Lock()
+        self.credential_secret = secrets.token_bytes(32)
         self.expose_artifacts = True
         self.browser_key = secrets.token_bytes(32)
+
+    def credential_key(self, settings):
+        account = (self.runner._origin(settings), settings.get("GRANTS_EMAIL", "").strip().casefold(),
+                   settings.get("GRANTS_PASSWORD", ""))
+        return hmac.digest(self.credential_secret, json.dumps(account).encode(), "sha256")
+
+    def personal_session(self, settings):
+        key = self.credential_key(settings)
+        configured = self.credential_key(self.runner.environment())
+        if hmac.compare_digest(key, configured):
+            return self.configured_auth
+        with self.auth_registry_lock:
+            auth = self.personal_auth.get(key)
+            if auth is None:
+                auth = AccountAuth()
+                self.personal_auth[key] = auth
+            return auth
 
     def persist_browser_key(self):
         self.runner.storage.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -176,9 +251,12 @@ class WebApp:
         now = time.monotonic()
         with self.session_lock:
             for key, session in tuple(self.sessions.items()):
-                if now - session.last_seen > SESSION_IDLE_SECONDS:
-                    session.expire_auth()
-                    del self.sessions[key]
+                if now - session.last_seen > SESSION_IDLE_SECONDS and session.turn_lock.acquire(blocking=False):
+                    try:
+                        session.expire_auth()
+                        del self.sessions[key]
+                    finally:
+                        session.turn_lock.release()
             browser_id = self._browser_id(token)
             new_token = None
             if browser_id is None:
@@ -202,31 +280,31 @@ class WebApp:
             configured = True
         except ProviderError:
             configured = False
+        runner = session.runner
         try:
-            saved_auth = not session.needs_personal_login and session.runner.saved_auth_path().is_file()
+            env = runner.environment()
+            runner._origin(env)
             qa_configured = True
+            saved_auth = not session.needs_personal_login and runner.has_saved_auth(env)
         except ValueError:
+            env = {}
             saved_auth = False
             qa_configured = False
         try:
-            env = session.runner.environment()
-        except ValueError:
-            env = {}
-        try:
-            kept = session.runner.kept_clients() if saved_auth else []
+            kept = runner.kept_clients() if saved_auth else []
         except (OSError, ValueError):
             kept = []
         return {
             "provider": provider, "model_configured": configured,
             "qa_configured": qa_configured, "saved_auth": saved_auth,
-            "personal_account": session.private_dir is not None or session.needs_personal_login,
+            "personal_account": session.personal_auth is not None or session.needs_personal_login,
             "account_email": "" if session.needs_personal_login else env.get("GRANTS_EMAIL", "").strip(),
             "client_configured": bool(env.get("GRANTS_TEST_CLIENT", "").strip()),
             "custom_client": bool(session.client_override),
             "kept_clients": kept,
             "suites": self.catalog.list_checks(),
             "runs": [] if session.needs_personal_login else
-                    self.recent_runs(session.runner, session.chat.private_run_ids, session.browser_id),
+                    self.recent_runs(runner, session.chat.private_run_ids, session.browser_id),
         }
 
     def recent_runs(self, runner, private_run_ids=(), browser_id=None):
@@ -236,6 +314,10 @@ class WebApp:
         for path in paths:
             try:
                 result = runner.get_run_result(path.parent.name)
+                if result["suite_id"] in {
+                    LIST_CLIENTS["id"], PROJECT_FORM["id"], CLIENT_EDIT_FORM["id"], PROJECT_LIST["id"], PROJECT_EDIT_FORM["id"],
+                }:
+                    continue
                 browser_owns_run = browser_id and result.get("browser_id") == browser_id
                 if result.get("private") and not browser_owns_run and path.parent.name not in private_run_ids:
                     continue
@@ -258,8 +340,12 @@ class WebApp:
     def proof(self, runner, run_id, result=None):
         try:
             result = runner.get_run_result(run_id) if result is None else result
-            suite = NAMED_CLIENT_ACTIONS.get(result["suite_id"]) or self.catalog.require(result["suite_id"])
+            suite_id = result["suite_id"]
+            suite = CREATE_PROJECT if suite_id == CREATE_PROJECT["id"] else (
+                NAMED_CLIENT_ACTIONS.get(suite_id) or self.catalog.require(suite_id))
             filename = suite.get("proof")
+            if suite_id == CLIENT_EDIT_ID and result.get("proof") == "client-renamed.jpg":
+                filename = "client-renamed.jpg"
             if not filename or filename != result.get("proof") or result["outcome"] != "passed":
                 return None
             run_dir = (runner.storage / "runs" / run_id).resolve()
@@ -407,7 +493,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(403, {"error": "Send chat requests from the Grants QA UI."})
         if not self._authorized():
             return
-        if self.path not in {"/api/chat", "/api/session", "/api/client-create", "/api/client-delete"}:
+        if self.path not in {"/api/chat", "/api/session", "/api/client-create", "/api/client-edit",
+                             "/api/project-create", "/api/project-edit"}:
             return self._json(404, {"error": "That resource is unavailable."})
         if self.headers.get_content_type() != "application/json":
             return self._json(415, {"error": "Send a JSON chat message."})
@@ -422,11 +509,19 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(400, {"error": "Send a valid JSON request."})
 
         app = self.server.app
-        if not app.turn_lock.acquire(blocking=False):
-            return self._json(409, {"error": "A chat request is already processing. Try again when it finishes."})
+        session = self._session()
+        if not session.turn_lock.acquire(blocking=False):
+            return self._json(409, {"error": "This browser already has a request in progress."})
+        runner = session.runner
+        runner.visible_client_cancel = origin.startswith("http://")
         try:
-            session = self._session()
             reply = self._handle_turn(session, payload)
+            if (isinstance(reply, dict) and self.headers.get("X-Grants-Editors") != "1"
+                    and ({"client_edit_form", "project_edit_form"}.intersection(reply)
+                         or "projects" in reply.get("client_action", {}))):
+                session.client_action = None
+                reply = {"reply": "Refresh Grants QA to load the new editor, then reopen the edit action.",
+                         "client_action_resolved": True}
             state = app.state(session)
         except ValueError as error:
             return self._json(400, {"error": str(error)})
@@ -434,68 +529,30 @@ class Handler(BaseHTTPRequestHandler):
             logging.exception("Local QA chat failed")
             return self._json(500, {"error": "The local agent encountered an error. Check the server terminal."})
         finally:
-            app.turn_lock.release()
+            runner.visible_client_cancel = False
+            session.turn_lock.release()
         self._json(200, {"state": state} | (reply if isinstance(reply, dict) else {"reply": reply}))
 
     def _handle_turn(self, session, payload):
+        if self.path == "/api/client-create":
+            return self._submit_client_form(session, payload)
+        if self.path == "/api/client-edit":
+            return self._submit_client_edit(session, payload)
+        if self.path == "/api/project-create":
+            return self._submit_project_form(session, payload)
+        if self.path == "/api/project-edit":
+            return self._submit_project_edit(session, payload)
         if self.path == "/api/chat":
             message = payload.get("message")
             if not isinstance(message, str) or not 0 < len(message.strip()) <= 2_000:
                 raise ValueError("Enter a message of up to 2,000 characters.")
-            command = message.strip().lower().split()
-            deletion = named_delete_request(message)
-            if deletion or command == ["/run", CLIENT_DELETE_FORM_ID]:
-                session.delete_form = secrets.token_urlsafe(24)
-                session.delete_target = None
-                suggested_name = (deletion[1] or "").strip().strip('"\'') if deletion else ""
-                return {"reply": "Enter the exact client name. I’ll find it in Grants and show you what matched before you can confirm deletion.",
-                        "client_delete_form": session.delete_form, "suggested_name": suggested_name}
-            creation_command = (len(command) == 2 and command[0] == "/run" and
-                                (command[1] == CLIENT_FORM_ID or command[1] in LEGACY_CLIENT_CREATION_IDS))
-            if creation_command or client_creation_approach(message):
-                session.client_form = secrets.token_urlsafe(24)
-                return {"reply": CLIENT_FORM_PROMPT, "client_form": session.client_form}
-            return session.turn(message.strip())
-        if self.path == "/api/client-create":
-            session.require_selected_account()
-            if not session.client_form or payload.get("form_id") != session.client_form:
-                raise ValueError("Ask “Create client” to open a new form.")
-            run_id = session.runner.create_named_client(payload, session.browser_id)
-            session.client_form = None
-            session.chat.private_run_ids.add(run_id)
-            session.chat.last_runs = [run_id]
-            return session.chat.command("/last")
-        if self.path == "/api/client-delete":
-            session.require_selected_account()
-            settings = session.runner.environment()
-            account = (session.runner._origin(settings), settings.get("GRANTS_EMAIL", "").strip().casefold())
-            if payload.get("action") == "confirm":
-                target = session.delete_target
-                if (not target or payload.get("form_id") != target["token"] or
-                        target["account"] != account or time.monotonic() >= target["expires"]):
-                    raise ValueError("Find the exact client again before confirming deletion.")
-                session.delete_target = None
-                run_id = session.runner.check_named_client(target["name"], session.browser_id, delete=True)
-                session.chat.last_runs = [run_id]
-                return session.chat.command("/last")
-            if (payload.get("action") != "lookup" or not session.delete_form or
-                    payload.get("form_id") != session.delete_form):
-                raise ValueError("Choose Delete a client by name to start a lookup.")
-            name = payload.get("name")
-            run_id = session.runner.check_named_client(name, session.browser_id)
-            session.delete_form = None
-            session.chat.last_runs = [run_id]
-            result = session.chat.get_result(run_id)
-            reply = session.chat.command("/last")
-            if result["outcome"] != "passed":
-                return reply
-            token = secrets.token_urlsafe(24)
-            session.delete_target = {"token": token, "name": name.strip(), "account": account,
-                                     "expires": time.monotonic() + 600}
-            return {"reply": reply, "confirm_delete": token, "client_name": name.strip()}
+            message = message.strip()
+            reply = self._client_request(session, message, payload.get("client_choice"), payload.get("client_action"),
+                                         payload.get("client_names"), payload.get("project_names"))
+            return reply if reply is not None else session.turn(message)
         if payload.get("mode") == "default":
             session.use_default()
-            return session.turn("/auth")
+            return session.sign_in()
         if payload.get("mode") == "client":
             client = payload.get("client")
             if (not isinstance(client, str) or len(client) > 200 or
@@ -512,8 +569,406 @@ class Handler(BaseHTTPRequestHandler):
                     not any(character in email + password for character in "\x00\r\n")):
                 raise ValueError("Enter your Grants email and password.")
             session.use_personal(email.strip(), password)
-            return session.turn("/auth")
+            return session.sign_in()
         raise ValueError("Choose the configured QA account or your own account.")
+
+    def _client_request(self, session, message, choice_token=None, action_token=None, client_names=None, project_names=None):
+        if choice_token is None:
+            action_reply = self._named_client_request(session, message, action_token, client_names, project_names)
+            if action_reply is not None:
+                return action_reply
+        choice = session.client_choice
+        if choice_token is not None and (not choice or choice_token != choice["token"]):
+            raise ValueError("Choose Create a client to start a new request.")
+        first, _, details = message.partition("\n")
+        label, separator, _ = first.partition(":")
+        supplying_fields = choice and separator and label.strip().lower() in CLIENT_CREATE_LABELS
+        if choice and not supplying_fields:
+            answer = re.sub(r"\s+", " ", message.lower().replace("’", "'")).strip(" .?!")
+            answer = re.sub(r"^(?:yes|sure|okay|ok)[, ]+", "", answer)
+            if _AUTO_CLIENT_ANSWER.fullmatch(answer):
+                self._require_client_choice(session, choice)
+                session.client_choice = None
+                return {"reply": session.turn(f"/run {CLIENT_CREATE_ID}"), "client_choice_resolved": True}
+            if answer in {"2", "custom", "my details", "form"} or _MANUAL_CLIENT_ANSWER.search(answer):
+                self._require_client_choice(session, choice)
+                return self._open_client_form(session, choice["fields"], choice["account"])
+            if answer in {"cancel", "cancel creation", "cancel client creation"}:
+                session.client_choice = None
+                return {"reply": "Client creation canceled.", "client_choice_resolved": True}
+
+        command = first.lower().split()
+        creation_ids = LEGACY_CLIENT_CREATION_IDS | {CLIENT_FORM_ID}
+        creation = client_creation_approach(first)
+        if (len(command) == 2 and command[0] == "/run" and command[1] in creation_ids) or creation or supplying_fields:
+            session.require_selected_account()
+            if supplying_fields:
+                self._require_client_choice(session, choice)
+                details = message
+            if not details.strip():
+                if creation == "cleanup" or command == ["/run", "client.create.saved"]:
+                    return session.turn("/run client.create.saved")
+                if command == ["/run", CLIENT_CREATE_ID]:
+                    return session.turn(f"/run {CLIENT_CREATE_ID}")
+                settings = session.runner.environment()
+                token = secrets.token_urlsafe(24)
+                name = re.search(r"\b(?:named|called)\s+(.+)$", first, re.IGNORECASE)
+                fields = {"name": name[1].strip().strip("\"'")} if name else {}
+                session.client_action = None
+                session.client_choice = {"token": token, "account": self._selected_account(session, settings),
+                                         "fields": fields}
+                return {"reply": CLIENT_CREATE_QUESTION, "client_choice": token}
+            fields = {}
+            for line in details.splitlines():
+                if not line.strip():
+                    continue
+                label, separator, value = line.partition(":")
+                field = CLIENT_CREATE_LABELS.get(label.strip().lower())
+                if not separator or not field or field in fields:
+                    raise ValueError("Choose Enter my details and use the labels in the client form.")
+                fields[field] = value.strip()
+            settings = session.runner.environment()
+            return self._open_client_form(session, fields, self._selected_account(session, settings))
+
+        if choice and not message.startswith("/"):
+            return {"reply": "Choose Auto-generate values, Enter my details, or type cancel.",
+                    "client_choice": choice["token"]}
+        return None
+
+    def _named_client_request(self, session, message, token, client_names, project_names):
+        action = session.client_action
+        if ((token is not None or client_names is not None or project_names is not None)
+                and (not action or token != action["token"])):
+            raise ValueError("Start a new client action to use those choices.")
+        command = message.lower().split()
+        delete_menu = message.lower().rstrip("?.!") in {
+            "delete a client by name", "delete client by name", "delete clients", "delete multiple clients",
+        }
+        deletion = None if delete_menu or token else named_delete_request(message)
+        kept_delete = None if token else kept_delete_request(message)
+        kept_command = not token and command[:1] == ["/delete-kept"]
+        edit = None if token else _NAMED_CLIENT_EDIT.fullmatch(message)
+        wants_delete = deletion or kept_delete or kept_command or delete_menu or command == ["/run", CLIENT_DELETE_FORM_ID]
+        wants_edit = edit or command == ["/run", CLIENT_EDIT_ID]
+        wants_project = command == ["/run", "project.create.saved"] or (not token and project_creation_request(message))
+        wants_project_edit = ((len(command) == 2 and command[0] == "/run"
+                               and command[1] in {PROJECT_EDIT_ID, PROJECT_RENAME_CHECK_ID})
+                              or (not token and _PROJECT_EDIT_REQUEST.fullmatch(message)))
+        wants_picker = wants_delete or wants_edit or wants_project or wants_project_edit
+        confirmation = re.fullmatch(r"confirm delete\s+(.+)", message, re.IGNORECASE)
+        if not wants_picker:
+            if not action:
+                if confirmation:
+                    raise ValueError("Select the clients again before confirming deletion.")
+                return None
+            if token is None and (message.startswith("/") or client_creation_approach(message.partition("\n")[0])):
+                return None
+
+        session.require_selected_account()
+        account = self._selected_account(session, session.runner.environment())
+        answer = message.strip()
+        if wants_picker:
+            match = deletion or kept_delete or edit
+            answer = message.partition(" ")[2].strip() if kept_command else ""
+            if match:
+                answer = (match[1] or "").strip().strip("\"'")
+            session.client_choice = None
+            session.client_action = None
+            result = session.runner.list_selectable_clients(session.browser_id)
+            if result["outcome"] != "passed" or "client_candidates" not in result:
+                return {"reply": result["detail"], "client_action_resolved": True}
+            if wants_project or wants_project_edit:
+                kind = "project-edit" if wants_project_edit else "project"
+            else:
+                kind = "delete" if wants_delete else "edit"
+            action = {"kind": kind, "phase": "select", "account": account,
+                      "clients": self._client_options(result["client_candidates"], kind)}
+        elif action["account"] != account or time.monotonic() >= action["expires"]:
+            session.client_action = None
+            raise ValueError("Start the client action again for the selected Grants account.")
+        elif answer.lower() in {"cancel", "cancel deletion", "cancel edit", "cancel rename"}:
+            session.client_action = None
+            canceled = {"project": "Project creation canceled.", "project-edit": "Project edit canceled."}.get(
+                action["kind"], "Client action canceled.")
+            return {"reply": canceled, "client_action_resolved": True,
+                    "project_canceled": action["kind"] in {"project", "project-edit"},
+                    "client_edit_closed": action["kind"] == "edit"}
+
+        if action["phase"] == "project-details":
+            return self._choose_project_details(session, action, answer)
+        if action["phase"] == "project-form":
+            return {"reply": "Complete the project form above and choose Create project."}
+        if action["phase"] == "project-edit-form":
+            return {"reply": "Update the project details in the form above and choose Save changes."}
+        if action["phase"] == "project-select":
+            return self._choose_project_to_edit(session, action, project_names if project_names is not None else [answer])
+        if action["phase"] == "edit-form":
+            return {"reply": "Update the client details in the form above and choose Save changes."}
+
+        if action["phase"] == "confirm":
+            names = action["selected"]
+            confirmed = answer.lower() == "confirm deletion" or (len(names) == 1 and confirmation
+                                                                 and confirmation[1].strip() == names[0])
+            if not confirmed:
+                return self._confirm_client_deletion(session, action)
+            session.client_action = None
+            session.chat.last_runs = [session.runner.delete_selected_clients(names, session.browser_id)]
+            return {"reply": session.chat.command("/last"), "client_action_resolved": True}
+
+        if client_names is None:
+            client_names = [answer] if answer else []
+        options = action["clients"]
+        allowed = {option["name"] for option in options if not option["reason"]}
+        multiple = action["kind"] == "delete"
+        if (isinstance(client_names, list) and client_names and (multiple or len(client_names) == 1)
+                and all(isinstance(name, str) and name in allowed for name in client_names)):
+            action["selected"] = list(dict.fromkeys(client_names))
+            if action["kind"] == "project-edit":
+                result = session.runner.list_projects(action["selected"][0], session.browser_id)
+                if result["outcome"] != "passed":
+                    return self._show_client_picker(session, action, result["detail"])
+                if not result.get("project_candidates"):
+                    return self._show_client_picker(session, action, "That client has no projects in Grants.")
+                action["projects"] = self._project_options(result["project_candidates"])
+                return self._show_project_picker(session, action)
+            if action["kind"] == "project":
+                result = session.runner.project_form_options(action["selected"][0], session.browser_id)
+                if result["outcome"] != "passed" or "project_options" not in result:
+                    return self._show_client_picker(session, action, result["detail"])
+                action["project_options"] = result["project_options"]
+                return self._show_project_choices(session, action)
+            return (self._confirm_client_deletion(session, action) if multiple
+                    else self._show_client_edit_form(session, action))
+        previous = "Choose an available client from the list." if client_names and allowed else None
+        return self._show_client_picker(session, action, previous)
+
+    def _show_client_picker(self, session, action, previous=None):
+        options = action["clients"]
+        if not options:
+            return {"reply": "Manage Clients shows no clients for the selected Grants account.",
+                    "client_action_resolved": True}
+        kind = action["kind"]
+        question = {"delete": "Select one or more clients to delete.",
+                    "edit": "Which client's details would you like to edit?",
+                    "project-edit": "Which client has the project you want to edit?",
+                    "project": "Which client should I create the project for?"}[kind]
+        if all(option["reason"] for option in options):
+            question = "There are no clients available for this action. Review the reasons below."
+        if previous:
+            question = f"{previous}\n\n{question}"
+        response = self._client_action_prompt(session, action, "select", question, "Cancel")
+        response["client_action"].update(clients=options, multiple=kind == "delete")
+        return response
+
+    @staticmethod
+    def _client_options(candidates, kind):
+        clients = {}
+        for client in candidates:
+            name = client["name"]
+            reason = ""
+            if name in clients:
+                reason = "More than one client has this name."
+            elif not 0 < len(name) <= 200 or not name.isprintable():
+                reason = "This name can be edited in Grants."
+            elif kind == "edit" and not client["can_rename"]:
+                reason = "Grants does not show an Edit button."
+            option = {"name": name, "reason": reason}
+            if kind == "delete":
+                count = client.get("project_count")
+                count_label = f"{count} {'project' if count == 1 else 'projects'}" if count is not None else ""
+                notice = "" if client["can_delete"] else "Grants does not show a Delete button."
+                option["note"] = " · ".join(filter(None, (count_label, notice)))
+            clients[name] = option
+        return sorted(clients.values(), key=lambda client: client["name"].casefold())
+
+    def _show_project_choices(self, session, action, previous=None):
+        client = action["selected"][0]
+        question = f"How would you like to fill the project details for {client}?"
+        reply = f"{previous}\n\n{question}" if previous else question
+        return self._client_action_prompt(session, action, "project-details", reply,
+                                          "Auto-generate values", "Enter my details", "Cancel")
+
+    @staticmethod
+    def _project_options(candidates):
+        options = {}
+        for project in candidates:
+            name = project["name"]
+            reason = ""
+            if name in options:
+                reason = "More than one project has this name."
+            elif not name.strip().isprintable() or not name.strip():
+                reason = "This project can be opened directly in Grants."
+            elif not project["can_edit"]:
+                reason = "Grants does not show an Edit button."
+            options[name] = {"name": name, "reason": reason}
+        return sorted(options.values(), key=lambda project: project["name"].casefold())
+
+    def _show_project_picker(self, session, action, previous=None):
+        client = action["selected"][0]
+        question = f"Which project in {client} would you like to edit?"
+        if all(project["reason"] for project in action["projects"]):
+            question = f"Grants shows no editable projects for {client}."
+        response = self._client_action_prompt(session, action, "project-select",
+                                              f"{previous}\n\n{question}" if previous else question, "Cancel")
+        response["client_action"]["projects"] = action["projects"]
+        return response
+
+    def _choose_project_to_edit(self, session, action, names):
+        allowed = {option["name"] for option in action["projects"] if not option["reason"]}
+        if not (isinstance(names, list) and len(names) == 1 and isinstance(names[0], str) and names[0] in allowed):
+            return self._show_project_picker(session, action, "Choose one available project from the list.")
+        client = action["selected"][0]
+        project = names[0]
+        result = session.runner.project_edit_details(client, project, session.browser_id)
+        if result["outcome"] != "passed" or "project_edit_details" not in result:
+            return self._show_project_picker(session, action, result["detail"])
+        action.update(project=project, project_details=result["project_edit_details"])
+        response = self._client_action_prompt(session, action, "project-edit-form",
+                                              f"Edit the saved details for {project}, then choose Save changes.")
+        return {"reply": response["reply"], "client_action_resolved": True, "project_edit_form": {
+            "token": action["token"], "client": client, **action["project_details"]
+        }}
+
+    def _choose_project_details(self, session, action, answer):
+        answer = re.sub(r"\s+", " ", answer.lower().replace("’", "'")).strip(" .?!")
+        options = action["project_options"]
+        if _AUTO_CLIENT_ANSWER.fullmatch(answer):
+            if "generated_fields" not in action:
+                action["generated_fields"] = session.runner.generated_project_fields(options)
+            return self._save_project(session, action, action["generated_fields"])
+        if answer in {"2", "custom", "my details", "form"} or _MANUAL_CLIENT_ANSWER.search(answer):
+            response = self._client_action_prompt(session, action, "project-form",
+                                                  f"Enter the project details for {action['selected'][0]}.")
+            return {"reply": response["reply"], "client_action_resolved": True,
+                    "project_form": {"token": action["token"], "client": action["selected"][0],
+                                     "default_status": secrets.choice(options["statuses"])["value"], **options}}
+        return self._show_project_choices(session, action, "Choose Auto-generate values or Enter my details.")
+
+    def _submit_project_form(self, session, fields):
+        session.require_selected_account()
+        action = session.client_action
+        account = self._selected_account(session, session.runner.environment())
+        if (not action or action["phase"] != "project-form" or action["account"] != account
+                or action["token"] != fields.get("form_id") or time.monotonic() >= action["expires"]):
+            raise ValueError("Open Create a project again to continue with the selected Grants account.")
+        return self._save_project(session, action, fields)
+
+    def _submit_project_edit(self, session, fields):
+        session.require_selected_account()
+        action = session.client_action
+        account = self._selected_account(session, session.runner.environment())
+        if (not action or action["phase"] != "project-edit-form" or action["account"] != account
+                or action["token"] != fields.get("form_id") or time.monotonic() >= action["expires"]):
+            raise ValueError("Open Edit project details again to continue with the selected Grants account.")
+        run_id = session.runner.update_project(action["selected"][0], action["project"], fields,
+                                               action["project_details"], session.browser_id)
+        session.chat.last_runs = [run_id]
+        result = session.chat.get_result(run_id)
+        closed = result["outcome"] == "passed" or result["stage"] == "conflict"
+        if closed:
+            session.client_action = None
+        return {"reply": session.chat.command(f"/result {run_id}"), "project_edit_closed": closed}
+
+    def _save_project(self, session, action, fields):
+        client = action["selected"][0]
+        run_id = session.runner.create_project(client, fields, action["project_options"], session.browser_id)
+        session.chat.last_runs = [run_id]
+        result = session.chat.get_result(run_id)
+        reply = session.chat.command(f"/result {run_id}")
+        saved = result["outcome"] == "passed"
+        if saved:
+            session.client_action = None
+        elif action["phase"] == "project-details":
+            if result["stage"] == "duplicate":
+                action.pop("generated_fields", None)
+            return self._show_project_choices(session, action, reply)
+        return {"reply": reply, "project_created": saved, "client_action_resolved": saved}
+
+    def _confirm_client_deletion(self, session, action):
+        names = action["selected"]
+        notes = {option["name"]: option["note"] for option in action["clients"]}
+        names_text = "\n".join(f"• {name}" + (f" · {notes[name]}" if notes[name] else "") for name in names)
+        prompt = (f"Confirm deletion of {len(names)} selected {'clients' if len(names) != 1 else 'client'}.\n"
+                  f"{names_text}\n\nDeletion is permanent and may affect any projects under the selected clients.")
+        return self._client_action_prompt(session, action, "confirm", prompt, "Confirm deletion", "Cancel")
+
+    def _show_client_edit_form(self, session, action):
+        client = action["selected"][0]
+        result = session.runner.client_edit_details(client, session.browser_id)
+        if result["outcome"] != "passed" or "client_details" not in result:
+            return self._show_client_picker(session, action, result["detail"])
+        action["client_details"] = result["client_details"]
+        response = self._client_action_prompt(session, action, "edit-form",
+                                              f"Edit the saved details for {client}, then choose Save changes.")
+        return {"reply": response["reply"], "client_action_resolved": True,
+                "client_edit_form": {"token": action["token"], "values": action["client_details"]}}
+
+    def _submit_client_edit(self, session, fields):
+        session.require_selected_account()
+        action = session.client_action
+        account = self._selected_account(session, session.runner.environment())
+        if (not action or action["phase"] != "edit-form" or action["account"] != account
+                or action["token"] != fields.get("form_id") or time.monotonic() >= action["expires"]):
+            raise ValueError("Open Edit a client again to continue with the selected Grants account.")
+        run_id = session.runner.update_client(action["selected"][0], fields, action["client_details"], session.browser_id)
+        session.chat.last_runs = [run_id]
+        result = session.chat.get_result(run_id)
+        closed = result["outcome"] == "passed" or result["stage"] == "conflict"
+        if closed:
+            session.client_action = None
+        return {"reply": session.chat.command(f"/result {run_id}"), "client_edit_closed": closed}
+
+    @staticmethod
+    def _client_action_prompt(session, action, phase, reply, *options):
+        token = secrets.token_urlsafe(24)
+        action.update(phase=phase, token=token, expires=time.monotonic() + 600)
+        session.client_action = action
+        return {"reply": reply, "client_action": {"token": token, "options": options}}
+
+    @staticmethod
+    def _selected_account(session, settings):
+        return session.runner._origin(settings), settings.get("GRANTS_EMAIL", "").strip().casefold()
+
+    def _require_client_choice(self, session, choice):
+        session.require_selected_account()
+        if choice["account"] != self._selected_account(session, session.runner.environment()):
+            raise ValueError("Choose Create a client to start again for the selected account.")
+
+    @staticmethod
+    def _open_client_form(session, fields, account):
+        nonce = secrets.token_hex(16)
+        token = f"{nonce}.{Handler._client_form_signature(session, account, nonce)}"
+        session.client_choice = None
+        session.client_action = None
+        return {"reply": "Fill in the client details below. Playwright will save and verify the client in Grants.",
+                "client_form": token, "client_form_values": fields, "client_choice_resolved": True}
+
+    @staticmethod
+    def _client_form_signature(session, account, nonce):
+        claim = json.dumps(("create-client", session.browser_id, account, nonce)).encode()
+        return hmac.new(session.app.browser_key, claim, hashlib.sha256).hexdigest()
+
+    def _submit_client_form(self, session, payload):
+        session.require_selected_account()
+        token = payload.get("form_id")
+        form = re.fullmatch(r"([0-9a-f]{32})\.([0-9a-f]{64})", token) if isinstance(token, str) else None
+        settings = session.runner.environment()
+        account = self._selected_account(session, settings)
+        if not form or not hmac.compare_digest(form[2], self._client_form_signature(session, account, form[1])):
+            raise ValueError("This form has expired or belongs to a different account. Open Create a client again to continue.")
+        receipt = session.runner.storage / "client-form-submissions" / form[1]
+        if receipt.is_file():
+            run_id = receipt.read_text().strip()
+            return {"reply": session.chat.command(f"/result {run_id}"), "client_created": True}
+        run_id = session.runner.create_named_client(payload, session.browser_id)
+        session.chat.last_runs = [run_id]
+        saved = session.chat.get_result(run_id)["outcome"] == "passed"
+        if saved:
+            receipt.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            pending = receipt.with_suffix(".tmp")
+            pending.write_text(run_id + "\n")
+            pending.replace(receipt)
+        return {"reply": session.chat.command(f"/result {run_id}"), "client_created": saved}
 
     def _forward_model(self):
         if self.headers.get_content_type() != "application/json":

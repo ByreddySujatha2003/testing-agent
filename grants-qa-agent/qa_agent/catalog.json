@@ -21,12 +21,14 @@
   {
     "id": "client.create.keep",
     "title": "Create and keep a sample client",
-    "summary": "Verify a new sample client in Grants and leave it available after the run.",
+    "summary": "Generate valid sample details and save a uniquely named client in Grants.",
     "class": "tests.ClientsTest",
     "method": "createClientAndKeep",
     "invocations": 1,
     "aliases": [
-      "create a client and keep it"
+      "create a client and keep it",
+      "add client",
+      "client creation"
     ],
     "verifies": "The new sample client was saved and found again after reopening Manage Clients.",
     "fixture": "Keeps the generated sample under the selected account until you request deletion.",
@@ -38,7 +40,7 @@
   {
     "id": "project.create.saved",
     "title": "Create a project",
-    "summary": "Add a sample project to the designated QA client and reopen the project list.",
+    "summary": "Choose a client, fill or generate the details, and save the project in Grants.",
     "class": "tests.ProjectTest",
     "method": "createProjectPersistsAfterReload",
     "invocations": 1,
@@ -48,7 +50,7 @@
       "test adding a new project"
     ],
     "verifies": "A new sample project was saved and appeared again after reopening the project list.",
-    "fixture": "Creates and removes a disposable project under the dedicated QA client.",
+    "fixture": "The browser workflow saves the project under the client you select.",
     "assertion": "The sample project did not appear as expected in the project list.",
     "proof": "project-created.jpg",
     "area": "Projects",
@@ -57,16 +59,17 @@
   {
     "id": "project.create.required",
     "class": "tests.ProjectTest",
-    "method": "emptyFieldValidations",
+    "method": "collectBlankProjectValidations",
     "invocations": 1,
     "aliases": [
       "required project fields",
+      "check create project field validations",
       "blank create project form"
     ],
     "verifies": "The blank create form shows its expected required-field errors.",
-    "fixture": "dedicated QA client and fresh login state",
-    "assertion": "Required-field errors on the create form",
-    "title": "Check required project fields",
+    "fixture": "Uses an available client in the signed-in Grants account.",
+    "assertion": "Grants did not show the expected validation messages for the blank project form.",
+    "title": "Check create project field validations",
     "summary": "A blank project form should ask for the required details.",
     "area": "Projects",
     "auth": "session"
@@ -126,6 +129,21 @@
     "auth": "session"
   },
   {
+    "id": "project.edit.details",
+    "class": "tests.ProjectTest",
+    "method": "updateSelectedProject",
+    "invocations": 1,
+    "aliases": ["Edit a project", "Edit project details", "Update an existing project"],
+    "verifies": "Grants confirmed the updated project details after reopening the editor.",
+    "fixture": "Uses a project selected from the signed-in Grants account.",
+    "assertion": "The runner could not verify the updated project details in Grants.",
+    "title": "Edit project details",
+    "summary": "Choose a client and a project, then edit its saved details.",
+    "proof": "project-edited.jpg",
+    "area": "Projects",
+    "auth": "session"
+  },
+  {
     "id": "auth.login.valid",
     "class": "tests.LoginTest",
     "method": "validLogin",
@@ -146,6 +164,7 @@
   },
   {
     "id": "client.list.opens",
+    "listed": false,
     "title": "Open the client list",
     "summary": "The Manage Clients page opens.",
     "area": "Clients",
@@ -164,38 +183,42 @@
   },
   {
     "id": "client.create.required",
-    "title": "Check required client fields",
+    "title": "Check create client field validations",
     "summary": "Saving a blank form shows the expected required-field messages.",
     "area": "Clients",
     "class": "tests.ClientsTest",
-    "method": "emptyFieldValidations",
+    "method": "collectBlankClientValidations",
     "invocations": 1,
     "aliases": [
+      "Check create client field validations",
       "Check required client fields"
     ],
     "verifies": "Saving a blank form shows the expected required-field messages.",
     "fixture": "Uses the selected Grants account.",
-    "assertion": "Check required client fields",
+    "assertion": "Grants did not show the expected required-field messages for the blank client form.",
     "auth": "session"
   },
   {
     "id": "client.create.cancel",
     "title": "Cancel the client form",
-    "summary": "Cancel closes the client form.",
+    "summary": "Fill a draft, cancel it, and verify it was never saved.",
     "area": "Clients",
     "class": "tests.ClientsTest",
-    "method": "cancelButton",
+    "method": "cancelFilledClientForm",
     "invocations": 1,
     "aliases": [
-      "Cancel the client form"
+      "Cancel the client form",
+      "Discard an unsaved client name"
     ],
-    "verifies": "Cancel closes the client form.",
-    "fixture": "Uses the selected Grants account.",
-    "assertion": "Cancel the client form",
-    "auth": "session"
+    "verifies": "The draft was absent after reopening Manage Clients, and a fresh form had an empty name field.",
+    "fixture": "Fills a uniquely named draft in the selected Grants account.",
+    "assertion": "Grants did not discard the draft after Cancel.",
+    "auth": "session",
+    "proof": "client-canceled.jpg"
   },
   {
     "id": "client.create.close",
+    "listed": false,
     "title": "Close the client form",
     "summary": "The close button dismisses the client form.",
     "area": "Clients",
@@ -212,6 +235,7 @@
   },
   {
     "id": "client.create.discard",
+    "listed": false,
     "title": "Discard an unsaved client name",
     "summary": "Reopening the form clears the unsaved name.",
     "area": "Clients",
@@ -228,20 +252,23 @@
   },
   {
     "id": "client.edit.name",
-    "title": "Rename a client",
-    "summary": "The changed name appears when the client list reopens.",
+    "title": "Edit a client",
+    "summary": "Choose one client and update the saved details in Grants.",
     "area": "Clients",
     "class": "tests.ClientsTest",
-    "method": "renameClientPersistsAfterReload",
+    "method": "updateNamedClient",
     "invocations": 1,
     "aliases": [
+      "Edit a client",
+      "Update client details",
       "Rename a client"
     ],
-    "verifies": "The changed name appears when the client list reopens.",
-    "fixture": "Uses the selected Grants account.",
-    "assertion": "Rename a client",
+    "verifies": "Grants confirmed the client details after reopening the editor.",
+    "fixture": "Uses the client selected from the signed-in Grants account.",
+    "assertion": "The runner could not verify the client details in Grants.",
     "auth": "session",
-    "proof": "client-renamed.jpg"
+    "action": "edit_client",
+    "proof": "client-edited.jpg"
   },
   {
     "id": "auth.login.missingfields",
@@ -296,17 +323,19 @@
   {
     "id": "auth.login.forgot",
     "title": "Open Forgot Password",
-    "summary": "The password recovery form opens.",
+    "summary": "Open the recovery page from sign-in and check that its email field is visible.",
     "area": "Sign-in",
     "class": "tests.LoginTest",
     "method": "openforgotPassword",
     "invocations": 1,
     "aliases": [
-      "Open Forgot Password"
+      "Open Forgot Password",
+      "Test forgot password",
+      "Open the password recovery form"
     ],
     "verifies": "The Forgot Password form opened from the sign-in page.",
     "fixture": "Runs before sign-in.",
-    "assertion": "Open Forgot Password",
+    "assertion": "The sign-in link did not open the recovery page with a visible email field.",
     "auth": "anonymous"
   },
   {
@@ -321,9 +350,9 @@
       "Sign in without a password"
     ],
     "verifies": "The password field displayed its required-field validation message.",
-    "fixture": "Uses the selected Grants account.",
+    "fixture": "Runs before sign-in with a sample email address.",
     "assertion": "Sign in without a password",
-    "auth": "credentials"
+    "auth": "anonymous"
   },
   {
     "id": "auth.login.missingemail",
@@ -337,40 +366,25 @@
       "Sign in without an email"
     ],
     "verifies": "The email field displayed its required-field validation message.",
-    "fixture": "Uses the selected Grants account.",
+    "fixture": "Runs before sign-in with a sample password.",
     "assertion": "Sign in without an email",
-    "auth": "credentials"
-  },
-  {
-    "id": "dashboard.display.opens",
-    "title": "Check the dashboard",
-    "summary": "The dashboard shows its expected controls and content.",
-    "area": "Dashboard",
-    "class": "tests.DashboardTest",
-    "method": "dashboardDisplay",
-    "invocations": 1,
-    "aliases": [
-      "Check the dashboard"
-    ],
-    "verifies": "The dashboard shows its expected controls and content.",
-    "fixture": "Uses the selected Grants account.",
-    "assertion": "Check the dashboard",
-    "auth": "session"
+    "auth": "anonymous"
   },
   {
     "id": "dashboard.theme.toggle",
-    "title": "Switch the dashboard theme",
-    "summary": "The dashboard switches between light and dark mode.",
+    "title": "Switch theme",
+    "summary": "Switch between light and dark mode using the Grants header.",
     "area": "Dashboard",
     "class": "tests.DashboardTest",
     "method": "darkorLightMode",
     "invocations": 1,
     "aliases": [
-      "Switch the dashboard theme"
+      "Switch the theme",
+      "Toggle light and dark mode"
     ],
-    "verifies": "The dashboard switches between light and dark mode.",
+    "verifies": "Grants switched to the other theme and offered the option to switch back.",
     "fixture": "Uses the selected Grants account.",
-    "assertion": "Switch the dashboard theme",
+    "assertion": "Grants did not display the expected theme after switching.",
     "auth": "session"
   },
   {
@@ -392,7 +406,7 @@
   {
     "id": "dashboard.screen.full",
     "title": "Toggle full screen",
-    "summary": "The dashboard full-screen control works.",
+    "summary": "Enter full screen and return to the normal browser view in the same run.",
     "area": "Dashboard",
     "class": "tests.DashboardTest",
     "method": "fullScreenButton",
@@ -400,43 +414,48 @@
     "aliases": [
       "Toggle full screen"
     ],
-    "verifies": "The dashboard full-screen control works.",
+    "verifies": "Grants entered full screen, then exited and returned to the normal browser view.",
     "fixture": "Uses the selected Grants account.",
-    "assertion": "Toggle full screen",
+    "assertion": "Grants did not enter full screen or did not return to the normal browser view.",
     "auth": "session"
   },
   {
     "id": "dashboard.session.logout",
     "title": "Sign out",
-    "summary": "Sign-out returns the browser to the login page.",
+    "summary": "Sign out of the saved Grants session and verify the dashboard requires sign-in again.",
     "area": "Dashboard",
     "class": "tests.DashboardTest",
     "method": "logOut",
     "invocations": 1,
     "aliases": [
-      "Sign out"
+      "Sign out",
+      "Test sign out",
+      "Test logout"
     ],
-    "verifies": "Sign-out returns the browser to the login page.",
-    "fixture": "Uses the selected Grants account.",
-    "assertion": "Sign out",
+    "verifies": "Grants returned to sign-in and required sign-in again when reopening the dashboard. Use Switch account to sign in for the next authenticated check.",
+    "fixture": "Uses the saved session for the selected Grants account. Sign in again after this check.",
+    "assertion": "Grants did not return to sign-in or allowed dashboard access after sign-out.",
     "auth": "session"
   },
   {
-    "id": "profile.details.edit",
-    "title": "Update profile details",
-    "summary": "Valid profile details save.",
+    "id": "profile.phone.update",
+    "title": "Update profile",
+    "summary": "Save a generated phone number and add an unused two-digit suffix to the last name.",
     "area": "Profile",
     "class": "tests.ProfileTest",
-    "method": "validProfile",
+    "method": "updateGeneratedProfileDetails",
     "invocations": 1,
     "aliases": [
-      "Update profile details"
+      "Update profile phone number",
+      "Test profile phone update",
+      "Test profile update",
+      "Test update profile details",
+      "Save a generated phone number"
     ],
-    "verifies": "Valid profile details save.",
-    "fixture": "Uses the selected Grants account.",
-    "assertion": "Update profile details",
-    "auth": "session",
-    "manual": "This original case overwrites name and phone fields. Run it in Grants-Automation with a disposable profile."
+    "verifies": "The updated last name and phone number were still visible after reopening Profile.",
+    "fixture": "Uses the Grants account you signed in with and leaves the generated values saved.",
+    "assertion": "Grants did not save the updated last name and phone number.",
+    "auth": "session"
   },
   {
     "id": "profile.phone.invalid",
@@ -450,40 +469,8 @@
       "Reject an invalid phone number"
     ],
     "verifies": "The profile form shows the expected phone-number error.",
-    "fixture": "Uses the selected Grants account.",
+    "fixture": "Uses the Grants account you signed in with.",
     "assertion": "Reject an invalid phone number",
-    "auth": "session"
-  },
-  {
-    "id": "profile.fields.required",
-    "title": "Check required profile fields",
-    "summary": "Saving with blank names prompts for the missing values.",
-    "area": "Profile",
-    "class": "tests.ProfileTest",
-    "method": "emptyFieldValidation",
-    "invocations": 1,
-    "aliases": [
-      "Check required profile fields"
-    ],
-    "verifies": "Saving with blank names prompts for the missing values.",
-    "fixture": "Uses the selected Grants account.",
-    "assertion": "Check required profile fields",
-    "auth": "session"
-  },
-  {
-    "id": "profile.update.save",
-    "title": "Save the current profile",
-    "summary": "Saving the current profile shows a success message.",
-    "area": "Profile",
-    "class": "tests.ProfileTest",
-    "method": "updateButton",
-    "invocations": 1,
-    "aliases": [
-      "Save the current profile"
-    ],
-    "verifies": "Saving the current profile shows a success message.",
-    "fixture": "Uses the selected Grants account.",
-    "assertion": "Save the current profile",
     "auth": "session"
   },
   {
@@ -498,8 +485,25 @@
       "Cancel profile editing"
     ],
     "verifies": "Cancel returns to the dashboard.",
-    "fixture": "Uses the selected Grants account.",
+    "fixture": "Uses the Grants account you signed in with.",
     "assertion": "Cancel profile editing",
+    "auth": "session"
+  },
+  {
+    "id": "profile.details.edit",
+    "title": "Open profile in Grants",
+    "summary": "Check that the selected account can open the Profile editor in Grants.",
+    "area": "Profile",
+    "class": "tests.ProfileTest",
+    "method": "opensProfileEditor",
+    "invocations": 1,
+    "aliases": [
+      "Open profile in Grants",
+      "Open my profile"
+    ],
+    "verifies": "Grants opened the Profile editor for the selected account.",
+    "fixture": "Uses the Grants account signed in to Grants QA.",
+    "assertion": "The Profile editor did not open.",
     "auth": "session"
   },
   {
@@ -581,7 +585,7 @@
     "verifies": "The confirmation mismatch message appears.",
     "fixture": "Uses the selected Grants account.",
     "assertion": "Reject mismatched passwords",
-    "auth": "session-credentials"
+    "auth": "session"
   },
   {
     "id": "auth.password.same",
@@ -614,7 +618,7 @@
     "verifies": "The form shows the expected password-format errors.",
     "fixture": "Uses the selected Grants account.",
     "assertion": "Check password format rules",
-    "auth": "session-credentials"
+    "auth": "session"
   },
   {
     "id": "auth.password.cancel",
@@ -636,7 +640,8 @@
     "id": "recovery.email.invalid",
     "title": "Reject an unknown recovery email",
     "summary": "The expected unknown-email message appears.",
-    "area": "Password recovery",
+    "area": "Forgot Password",
+    "listed": false,
     "class": "tests.ForgotTest",
     "method": "invalidEmail",
     "invocations": 1,
@@ -652,7 +657,8 @@
     "id": "recovery.email.required",
     "title": "Recover a password without an email",
     "summary": "The form asks for an email address.",
-    "area": "Password recovery",
+    "area": "Forgot Password",
+    "listed": false,
     "class": "tests.ForgotTest",
     "method": "withoutEmail",
     "invocations": 1,
@@ -668,7 +674,8 @@
     "id": "recovery.login.back",
     "title": "Return to sign-in from recovery",
     "summary": "Back to Login returns to the sign-in page.",
-    "area": "Password recovery",
+    "area": "Forgot Password",
+    "listed": false,
     "class": "tests.ForgotTest",
     "method": "backtoLoginButton",
     "invocations": 1,
@@ -684,7 +691,8 @@
     "id": "recovery.reset.full",
     "title": "Reset a password from an email code",
     "summary": "A valid code permits setting a replacement password.",
-    "area": "Password recovery",
+    "area": "Forgot Password",
+    "listed": false,
     "class": "tests.ForgotTest",
     "method": "resetPasswordEndtoEnd",
     "invocations": 1,
@@ -701,7 +709,8 @@
     "id": "recovery.code.resend",
     "title": "Check when an email code can be resent",
     "summary": "The resend control becomes available.",
-    "area": "Password recovery",
+    "area": "Forgot Password",
+    "listed": false,
     "class": "tests.ForgotTest",
     "method": "resendOTP",
     "invocations": 1,
@@ -718,7 +727,8 @@
     "id": "recovery.code.valid",
     "title": "Verify a valid recovery code",
     "summary": "The code unlocks the password reset form.",
-    "area": "Password recovery",
+    "area": "Forgot Password",
+    "listed": false,
     "class": "tests.ForgotTest",
     "method": "verifyValidOTP",
     "invocations": 1,
@@ -735,7 +745,8 @@
     "id": "recovery.code.invalid",
     "title": "Reject an incorrect recovery code",
     "summary": "The code form rejects the incorrect code.",
-    "area": "Password recovery",
+    "area": "Forgot Password",
+    "listed": false,
     "class": "tests.ForgotTest",
     "method": "verifyInvalidOTP",
     "invocations": 1,
@@ -752,7 +763,8 @@
     "id": "recovery.code.empty",
     "title": "Require a recovery code",
     "summary": "The code form reports a missing code.",
-    "area": "Password recovery",
+    "area": "Forgot Password",
+    "listed": false,
     "class": "tests.ForgotTest",
     "method": "emptyOTPField",
     "invocations": 1,
@@ -769,7 +781,8 @@
     "id": "recovery.code.format",
     "title": "Check recovery code format",
     "summary": "The code form rejects invalid formatting.",
-    "area": "Password recovery",
+    "area": "Forgot Password",
+    "listed": false,
     "class": "tests.ForgotTest",
     "method": "OTPValidation",
     "invocations": 1,
@@ -786,7 +799,8 @@
     "id": "recovery.email.change",
     "title": "Change the recovery email",
     "summary": "The email step reopens.",
-    "area": "Password recovery",
+    "area": "Forgot Password",
+    "listed": false,
     "class": "tests.ForgotTest",
     "method": "changeEmail",
     "invocations": 1,
@@ -803,7 +817,8 @@
     "id": "recovery.reset.mismatch",
     "title": "Reject mismatched reset passwords",
     "summary": "The reset form shows a mismatch message.",
-    "area": "Password recovery",
+    "area": "Forgot Password",
+    "listed": false,
     "class": "tests.ForgotTest",
     "method": "passwordMismatch",
     "invocations": 1,
@@ -820,7 +835,8 @@
     "id": "recovery.reset.format",
     "title": "Validate reset password format",
     "summary": "The reset form displays password-format requirements.",
-    "area": "Password recovery",
+    "area": "Forgot Password",
+    "listed": false,
     "class": "tests.ForgotTest",
     "method": "passwordFormatValidations",
     "invocations": 1,
@@ -837,7 +853,8 @@
     "id": "recovery.reset.empty",
     "title": "Require both reset passwords",
     "summary": "The reset form asks for both passwords.",
-    "area": "Password recovery",
+    "area": "Forgot Password",
+    "listed": false,
     "class": "tests.ForgotTest",
     "method": "emptyPassword",
     "invocations": 1,
@@ -854,7 +871,8 @@
     "id": "recovery.code.back",
     "title": "Return from reset to the code step",
     "summary": "The code entry step reopens.",
-    "area": "Password recovery",
+    "area": "Forgot Password",
+    "listed": false,
     "class": "tests.ForgotTest",
     "method": "backtoOtpButton",
     "invocations": 1,

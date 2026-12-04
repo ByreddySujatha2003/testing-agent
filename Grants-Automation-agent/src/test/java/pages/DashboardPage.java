@@ -1,4 +1,6 @@
 package pages;
+import static com.microsoft.playwright.assertions.PlaywrightAssertions.assertThat;
+
 import com.microsoft.playwright.Locator;
 import com.microsoft.playwright.Page;
 import com.microsoft.playwright.options.AriaRole;
@@ -53,25 +55,22 @@ public class DashboardPage {
 	    }
 	}
 
-	public void toggleFullScreen() {
+	public void enterFullScreen() {
+		Locator header = page.getByRole(AriaRole.BANNER);
+		Locator enter = header.getByTitle("Enter Full Screen", new Locator.GetByTitleOptions().setExact(true));
+		assertThat(enter).isVisible();
+		enter.click();
+		assertThat(page.locator(":fullscreen")).hasCount(1);
+	}
 
-    Locator enterFullScreen =page.locator("button[title='Enter Full Screen']");
-    Locator exitFullScreen =page.locator("button[title='Exit Full Screen']");
-    System.out.println("Current URL: " + page.url());
-    System.out.println("Enter button count: "+ enterFullScreen.count());
-    System.out.println("Exit button count: "+ exitFullScreen.count());
-    if (enterFullScreen.isVisible()) {enterFullScreen.click();
-    Assert.assertTrue(exitFullScreen.isVisible(),"Full-screen mode was not enabled");
-    System.out.println("Full-screen mode enabled");
-    } 
-    else if (exitFullScreen.isVisible()) {
-        exitFullScreen.click();
-        Assert.assertTrue(enterFullScreen.isVisible(),"Full-screen mode was not disabled");
-        System.out.println("Full-screen mode disabled");
-    } else {
-        Assert.fail("Full-screen button was not found");
-    }
-}
+	public void exitFullScreen() {
+		Locator header = page.getByRole(AriaRole.BANNER);
+		Locator exit = header.getByTitle("Exit Full Screen", new Locator.GetByTitleOptions().setExact(true));
+		assertThat(exit).isVisible();
+		exit.click();
+		assertThat(page.locator(":fullscreen")).hasCount(0);
+		assertThat(header.getByTitle("Enter Full Screen", new Locator.GetByTitleOptions().setExact(true))).isVisible();
+	}
 
 	public boolean isDashboardVisible() {
 		return page.getByRole(AriaRole.BUTTON, new Page.GetByRoleOptions().setName("Dashboard")).isVisible();
@@ -132,24 +131,18 @@ public class DashboardPage {
 		return page.getByRole(AriaRole.HEADING, new Page.GetByRoleOptions().setName("Quick Actions")).isVisible();
 	}
 
-	public String getCurrentMode() {
-    Locator darkModeButton =
-        page.locator("button[title='Switch to Dark Mode']");
+	public void switchTheme() {
+		Locator theme = page.getByRole(AriaRole.BANNER)
+				.getByTitle(Pattern.compile("^Switch to (Dark|Light) Mode$"));
+		assertThat(theme).isVisible();
+		String before = theme.getAttribute("title");
+		theme.click();
+		String expected = "Switch to Dark Mode".equals(before) ? "Switch to Light Mode" : "Switch to Dark Mode";
+		assertThat(theme).hasAttribute("title", expected);
+	}
 
-    Locator lightModeButton =
-        page.locator("button[title='Switch to Light Mode']");
-
-    if (darkModeButton.isVisible()) {
-        return "Light";
-    } else if (lightModeButton.isVisible()) {
-        return "Dark";
-    }
-    throw new RuntimeException(
-        "Theme button not found. Current URL: " + page.url()
-    );
-	}	
 	public void logOut() {
-		page.getByRole(AriaRole.BUTTON).filter(new Locator.FilterOptions().setHasText(Pattern.compile("^$"))).nth(2).click();
-	    page.getByRole(AriaRole.BUTTON, new Page.GetByRoleOptions().setName("Logout")).click();		
+		page.locator("header button:not([title]):not([aria-label])").click();
+		page.getByRole(AriaRole.BUTTON, new Page.GetByRoleOptions().setName("Logout").setExact(true)).click();
 	}
 }

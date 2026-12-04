@@ -2,7 +2,8 @@ import json
 import os
 import re
 
-from .catalog import UnknownSuite
+from .catalog import (CLIENT_CREATE_ID, CLIENT_EDIT_ID, KEPT_CLIENT_NAME_PATTERN, PROFILE_OPEN_ID,
+                      PROFILE_UPDATE_ID, PROJECT_EDIT_ID, PROJECT_RENAME_CHECK_ID, SIGN_OUT_ID, UnknownSuite)
 from .model_client import ProviderError
 
 _ACTIONS = {"list", "run", "last_result", "rerun_failed", "clarify", "uncovered"}
@@ -13,21 +14,27 @@ _TEST_REQUEST = re.compile(
     r"\b(?:test|check|verify|run|validate|exercise|try)\b|"
     r"^(?:does|do|did|is|are|can|could|will|would|what happens)\b", re.IGNORECASE,
 )
-_FORM_CHECK = re.compile(r"\b(?:blank|required|invalid|empty|missing|without|cancel|validation|reject)\b")
+_FORM_CHECK = re.compile(r"\b(?:blank|required|invalid|empty|missing|without|cancel|validations?|reject)\b")
+_OPEN_PROFILE_REQUEST = re.compile(
+    r"(?:(?:please|can you|could you)\s+)?(?:open|show|view)\s+"
+    r"(?:(?:my|the|selected)\s+)?(?:Grants\s+)?profile(?:\s+in\s+Grants)?[?.!]?", re.IGNORECASE,
+)
+_PROFILE_UPDATE_TEST = re.compile(
+    r"(?:(?:please|can you|could you)\s+)?"
+    r"(?:(?:test|check|run)\s+(?:the\s+)?"
+    r"(?:profile(?:\s+phone)?\s+update|update\s+(?:the\s+)?profile(?:\s+(?:details|phone(?:\s+number)?))?)"
+    r"(?:\s+(?:test|suite))?|update profile(?: phone number)?|save a generated phone number)"
+)
 _CREATE_PROJECT = re.compile(
     r"\b(?:creat(?:e|ing)|add(?:ing))\s+(?:a |an |the )?(?:new |sample |test )?project\b|\bproject creation\b"
 )
 _CLIENT_CREATION = re.compile(
     r"\b(?:creat(?:e|ing)|add(?:ing))\s+(?:a |an |the )?(?:(?:new|sample|test) )*client\b|\bclient creation\b"
 )
-CLIENT_FORM_PROMPT = (
-    "Fill in the client details below in one go. After you submit, Playwright fills the Grants form "
-    "and returns the result without another chat prompt. The client will stay in Grants."
-)
 _DELETE_SAMPLE = re.compile(
     r"^(?:(?:please|can you|could you)\s+)?(?:delete|remove)\s+"
     r"(?:(?:the (?:kept |sample |test )?client(?: named| called)?\s+)?"
-    r"[\"']?(QA Demo Client [0-9a-f]{12})[\"']?|(it|the kept (?:client|sample)|the sample client))"
+    rf"[\"']?({KEPT_CLIENT_NAME_PATTERN})[\"']?|(it|the kept (?:client|sample)|the sample client))"
     r"(?: now)?$", re.IGNORECASE,
 )
 _NAMED_DELETE = re.compile(
@@ -38,6 +45,17 @@ _NAMED_DELETE = re.compile(
 
 def named_delete_request(text):
     return _NAMED_DELETE.fullmatch(text.strip())
+
+
+def kept_delete_request(text):
+    return _DELETE_SAMPLE.fullmatch(text.strip())
+
+
+def project_creation_request(text):
+    intent = text.strip().lower()
+    asks_to_create = re.match(r"^(?:please\s+)?(?:create|add)\b", intent) or _TEST_REQUEST.search(intent)
+    return bool(asks_to_create and _CREATE_PROJECT.search(intent) and not _FORM_CHECK.search(intent)
+                and not re.search(r"\b(?:don't|dont|do not|never|and|also)\b|,", intent))
 
 
 def sanitize(text, env=None):
@@ -63,7 +81,7 @@ def client_creation_approach(text):
     if re.search(r"\b(?:don't|dont|do not|never) (?:create|add)\b", intent):
         return None
     if re.search(r"\b(?:named|called)\b", intent):
-        return "form"
+        return "named"
     test_request = re.match(r"^(?:(?:please|can you|could you|would you)\s+)*(?:test|check|verify)\b", intent)
     sample = re.search(r"\b(?:creat(?:e|ing)|add(?:ing))\s+(?:a |an )?(?:new )?(?:sample|test) client\b", intent)
     if test_request or sample:
@@ -99,14 +117,32 @@ class Chat:
             return "Which Grants flow should I test? Use /list to see the available checks."
         if intent in {"what can you test", "show available checks", "list tests", "list suites"}:
             return self._list()
+        if intent in {"open forgot password", "test forgot password", "check forgot password"}:
+            return self._run([("auth.login.forgot", None)])
+        if _OPEN_PROFILE_REQUEST.fullmatch(text.strip()):
+            return self._run([(PROFILE_OPEN_ID, None)])
+        if _PROFILE_UPDATE_TEST.fullmatch(intent):
+            return self._run([(PROFILE_UPDATE_ID, None)])
+        if intent in {"test sign out", "test sign-out", "test logout"}:
+            return self._run([(SIGN_OUT_ID, None)])
+        if intent in {"switch theme", "switch the theme"}:
+            return self._run([("dashboard.theme.toggle", None)])
+        if intent == "toggle full screen":
+            return self._run([("dashboard.screen.full", None)])
+        if intent in {"check create client field validations", "check required client fields"}:
+            return self._run([("client.create.required", None)])
+        if intent in {"check create project field validations", "check required project fields"}:
+            return self._run([("project.create.required", None)])
+        if intent in {"cancel the client form", "cancel client form", "discard an unsaved client name"}:
+            return self._run([("client.create.cancel", None)])
         if intent in {"show kept clients", "list kept clients", "which clients did you keep"}:
             return self.command("/kept")
         creation = client_creation_approach(text)
-        if creation == "form":
-            return "Open the browser UI and ask “Create client” to fill in and submit the client details."
+        if creation in {"form", "named"}:
+            return "Open the Grants QA browser UI and choose Create a client to enter the details."
         if creation in {"sample", "cleanup"}:
-            return self._run([("client.create.keep" if creation == "sample" else "client.create.saved", None)])
-        delete = _DELETE_SAMPLE.fullmatch(intent)
+            return self._run([(CLIENT_CREATE_ID if creation == "sample" else "client.create.saved", None)])
+        delete = kept_delete_request(intent)
         if delete:
             target = delete[1] or ""
             if delete[2] == "it":
@@ -116,11 +152,10 @@ class Chat:
                 target = last["sample_client"]
             return self.command("/delete-kept " + target)
         if named_delete_request(text):
-            return "Open the browser and choose Delete a client by name. Review the match before confirming."
-        asks_to_create = (re.match(r"^(?:please\s+)?(?:create|add)\b", intent)
-                          or re.search(r"\b(?:test|check|verify)\b", intent))
-        if (asks_to_create and _CREATE_PROJECT.search(intent) and not _FORM_CHECK.search(intent)
-                and not re.search(r"\band\b|\balso\b|,", intent)):
+            return "In the Grants QA browser UI, choose Delete a client by name, select the clients, and confirm."
+        if project_creation_request(text):
+            if self.browser_id:
+                return "Choose Create a project to select the client and enter project details."
             return self._run([("project.create.saved", None)])
 
         prompt = self._prompt(sanitize(text, self.env))
@@ -139,7 +174,7 @@ class Chat:
                 continue
             action, _, _ = selection
             if action == "run" and {"client.create.keep", "client.create.saved"}.intersection(selection[1]):
-                return "Say “Create client” to enter client details, or ask to test client creation with a sample."
+                return "Choose Create a client to work in Grants, or ask to test client creation with a sample."
             if action == "run" and not _TEST_REQUEST.search(intent):
                 return "Which Grants check should I run? Describe what you want to test or use /list."
             if action == "run" and any(self.catalog.require(item).get("explicit") for item in selection[1]):
@@ -187,7 +222,9 @@ class Chat:
         def relevance(suite):
             title = " ".join([suite["id"], suite["title"], *suite["aliases"]]).lower()
             return sum(term in title for term in terms)
-        candidates = sorted((suite for suite in catalog if suite["id"] not in {"client.create.keep", "client.create.saved"}),
+        candidates = sorted((suite for suite in catalog if suite["id"] not in
+                             {CLIENT_CREATE_ID, "client.create.saved", CLIENT_EDIT_ID, PROJECT_EDIT_ID}
+                             and (not self.browser_id or suite["id"] != PROJECT_RENAME_CHECK_ID)),
                             key=relevance, reverse=True)[:24]
         return (
             "Route a Grants QA request. Return one JSON object with action, suite_ids, unmatched. "
@@ -222,7 +259,12 @@ class Chat:
         if bool(ids) != (action == "run") or len(ids) > len(self.catalog.suites):
             raise ValueError("Invalid suite selection.")
         for suite_id in ids:
-            self.catalog.require(suite_id)
+            if suite_id == CLIENT_EDIT_ID:
+                raise UnknownSuite("Choose Edit a client to select a client and update its details.")
+            if suite_id == PROJECT_EDIT_ID or (self.browser_id and suite_id == PROJECT_RENAME_CHECK_ID):
+                raise UnknownSuite("Choose Edit project details to select a client and its project.")
+            if not self.catalog.require(suite_id).get("listed", True):
+                raise UnknownSuite("That check is currently unavailable in chat. Use /list to see available checks.")
         return action, list(dict.fromkeys(ids)), unmatched[:5]
 
     def _dispatch(self, selection):
@@ -230,6 +272,8 @@ class Chat:
         gaps = [sanitize(item, self.env).replace("\n", " ").replace("\t", " ")[:100] for item in unmatched]
         coverage = "Coverage gap: " + ", ".join(gaps) if gaps else ""
         if action == "run":
+            if self.browser_id and "project.create.saved" in ids:
+                return "Choose Create a project to select the client and enter project details."
             results = self._run([(suite_id, None) for suite_id in ids])
             return "\n\n".join(filter(None, [results, coverage]))
         if action == "list":
@@ -264,11 +308,18 @@ class Chat:
         title = self.catalog.suites.get(suite_id, {}).get(
             "title", {"client.delete.kept": "Delete a kept sample client",
                       "client.create.named": "Create a client",
+                      "client.create.open": "Open Create Client in Grants",
                       "client.lookup.named": "Find client for deletion",
-                      "client.delete.named": "Delete a client"}.get(suite_id, "Grants account sign-in"))
+                      "client.delete.named": "Delete a client",
+                      "client.delete.selected": "Delete clients",
+                      "project.create.named": "Create a project",
+                      "profile.fields.required": "Required profile fields (retired)",
+                      "dashboard.display.opens": "Dashboard overview (retired)"}.get(suite_id, "Grants account sign-in"))
         outcome = {"passed": "Passed", "failed": "Failed", "blocked": "Couldn’t complete",
                    "skipped": "Skipped"}.get(result["outcome"], "Finished")
         lines = [f"{outcome} · {title}", result["detail"]]
+        if result.get("project_name"):
+            lines.append(f'Project name: {result["project_name"]}')
         if result.get("client_name"):
             lines.append(f'Client name: {result["client_name"]}')
         if result.get("sample_state") == "kept":
@@ -279,6 +330,7 @@ class Chat:
                 lines.append("The screenshot was taken before removal.")
         if result.get("cleanup"):
             lines.append(result["cleanup"])
+        lines.extend(client_result_details(result))
         return "\n".join(lines)
 
     def get_result(self, run_id):
@@ -293,6 +345,13 @@ class Chat:
         failed = [(result["suite_id"], result["run_id"]) for result in results
                   if result["outcome"] == "failed" and result["suite_id"] in self.catalog.suites]
         return self._run(failed) if failed else "The last selection has no failed feature assertions to rerun."
+
+
+def client_result_details(result):
+    messages = result.get("validation_messages")
+    if messages:
+        return ["", "Messages shown in Grants", *(f"• {message}" for message in messages)]
+    return [f'• {item["name"]}: {item["detail"]}' for item in result.get("client_deletions", [])]
 
 
 def format_result(result, include_evidence=True):
@@ -311,6 +370,7 @@ def format_result(result, include_evidence=True):
         text.append(f'Kept in Grants: {result["sample_client"]}')
     if result.get("sample_state") == "deleted":
         text.append(f'Deleted from Grants: {result["sample_client"]}')
+    text.extend(client_result_details(result))
     if include_evidence:
         text.extend(result["evidence"])
     return "\n".join(text)

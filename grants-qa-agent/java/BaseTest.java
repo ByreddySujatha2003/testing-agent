@@ -22,8 +22,8 @@ public class BaseTest {
     private ExtentTest report;
 
     public static BrowserType.LaunchOptions browserOptions() {
-        return new BrowserType.LaunchOptions()
-                .setHeadless(false);
+        boolean watchCancel = Boolean.getBoolean("qa.client.cancel.visible");
+        return new BrowserType.LaunchOptions().setHeadless(!watchCancel).setSlowMo(watchCancel ? 350 : 0);
     }
 
     @BeforeMethod
@@ -53,6 +53,16 @@ public class BaseTest {
             } catch (java.io.IOException error) {
                 report.warning("Could not save a run step.");
             }
+        }
+    }
+
+    protected void writeRunData(Object data) throws java.io.IOException {
+        String target = System.getProperty("qa.run.data.file", System.getProperty("qa.client.data.file"));
+        if (target != null) {
+            Path path = Path.of(target);
+            Path pending = path.resolveSibling("run-data.tmp");
+            Files.writeString(pending, new com.google.gson.Gson().toJson(data));
+            Files.move(pending, path, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
         }
     }
 

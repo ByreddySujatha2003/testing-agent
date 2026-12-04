@@ -1,7 +1,7 @@
 "use strict";
 
 const statuses = { passed: "Passed", failed: "Failed", blocked: "Couldn’t complete", skipped: "Skipped" };
-const areaOrder = ["Sign-in", "Profile", "Dashboard", "Clients", "Projects", "Reports"];
+const areaOrder = ["Sign-in", "Forgot Password", "Profile", "Dashboard", "Clients", "Projects", "Reports"];
 const signInOrder = new Map([
   "auth.login.valid",
   "auth.login.missingfields",
@@ -13,10 +13,10 @@ const signInOrder = new Map([
 ].map((suiteId, index) => [suiteId, index]));
 const get = (id) => document.getElementById(id);
 let busy = false;
+let activeClientForm = null;
+let activeClientChoice = null;
 let activeRunId = sessionStorage.getItem("grants-qa-active-result");
 let latestState = null;
-let activeClientForm = null;
-const chatScreenshotRunIds = new Set();
 
 function element(tag, text, className) {
   const item = document.createElement(tag);
@@ -30,12 +30,21 @@ function labelFor(suiteId) {
     || ({ "auth.setup": "Grants account sign-in", "client.delete.kept": "Delete a kept sample client",
           "client.create.saved": "Client creation with cleanup",
           "client.create.keep": "Sample client creation",
-          "client.lookup.named": "Find client for deletion" }[suiteId] || suiteId);
+          "client.create.open": "Open Create Client in Grants",
+          "dashboard.display.opens": "Dashboard overview (retired)",
+          "profile.fields.required": "Required profile fields (retired)",
+          "client.lookup.named": "Find client for deletion",
+          "client.delete.selected": "Delete clients",
+          "project.create.named": "Create a project" }[suiteId] || suiteId);
 }
 
 async function request(url, settings) {
   const response = await fetch(url, settings);
-  const data = await response.json();
+  const contentType = response.headers.get("Content-Type")?.split(";")[0].trim().toLowerCase();
+  const data = contentType === "application/json" ? await response.json().catch(() => null) : null;
+  if (!data || typeof data !== "object" || Array.isArray(data)) {
+    throw new Error("Grants QA returned an unexpected response. Refresh the page and check Recent results.");
+  }
   if (!response.ok) throw new Error(data.error || "The local agent couldn't complete the request.");
   return data;
 }
@@ -52,7 +61,6 @@ function renderState(state) {
     : !state.client_configured ? account + " · Signed in · QA client needed" : account + " · Signed in";
   get("auth-status").title = state.account_email || account;
   document.querySelector(".auth-indicator").classList.toggle("saved", state.saved_auth);
-  get("auth-button").textContent = state.personal_account ? "Switch Grants account" : "Use my Grants account";
   get("suite-count").hidden = false;
   get("suite-count").textContent = state.suites.length;
   if (suitesChanged) renderSuites();
@@ -74,6 +82,7 @@ function renderSuites() {
       areas.get(area).push(suite);
       return areas;
     }, new Map());
+  if (!groups.has("Forgot Password")) groups.set("Forgot Password", []);
   const existing = new Map(Array.from(get("suites").querySelectorAll("details"), (group) => [group.dataset.area, group.open]));
   const sections = [];
   const orderedGroups = [
@@ -81,6 +90,15 @@ function renderSuites() {
     ...Array.from(groups.entries()).filter(([area]) => !areaOrder.includes(area)),
   ];
   for (const [area, suites] of orderedGroups) {
+    if (!suites.length) {
+      if (area.toLowerCase().includes(query)) {
+        const section = element("section", undefined, "suite-section");
+        section.dataset.area = area;
+        section.append(element("h3", area));
+        sections.push(section);
+      }
+      continue;
+    }
     const orderedSuites = area === "Sign-in"
       ? [...suites].sort((left, right) =>
         (signInOrder.get(left.id) ?? signInOrder.size) - (signInOrder.get(right.id) ?? signInOrder.size))
@@ -90,35 +108,31 @@ function renderSuites() {
     if (!matching.length) continue;
     const section = element("details", undefined, "suite-section");
     section.dataset.area = area;
-    section.open = Boolean(query) || (existing.get(area) ?? false);
+    section.open = Boolean(query) || existing.get(area) === true;
     const heading = element("summary");
     heading.append(element("span", area), element("small", matching.length));
     section.append(heading);
     for (const suite of matching) {
-      const button = element("button", undefined, "suite");
-      if (suite.scenario_type === "positive") button.classList.add("suite-positive");
-      button.type = "button";
-      button.disabled = busy;
-      button.title = suite.manual || suite.summary;
+      const control = element("button", undefined, "suite");
+      if (suite.scenario_type === "positive") control.classList.add("suite-positive");
+      control.title = suite.manual || suite.summary;
       const icon = element("span", suite.manual ? "○" : "▤", "suite-icon");
       icon.setAttribute("aria-hidden", "true");
       const label = element("span");
       label.append(element("strong", suite.title));
       if (suite.scenario_type === "positive") label.append(element("small", "Positive path", "suite-badge"));
       if (suite.manual) label.append(element("small", "Needs setup"));
-      button.append(icon, label);
-      button.addEventListener("click", () => {
+      control.append(icon, label);
+      section.append(control);
+      control.type = "button";
+      control.disabled = busy;
+      control.addEventListener("click", () => {
         if (suite.manual) {
           appendMessage("agent", suite.title + "\n" + suite.manual);
-        } else if (suite.action === "client_form") {
-          send("Create client", suite.title);
-        } else if (suite.action === "client_delete_form") {
-          send("Delete client", suite.title);
         } else {
           send("/run " + suite.id, suite.title);
         }
       });
-      section.append(button);
     }
     sections.push(section);
   }
@@ -141,6 +155,8 @@ function screenshotButton(run) {
         ? run.sample_client + " appeared in Grants. This screenshot was taken before the test removed the sample."
         : run.suite_id === "client.delete.named"
           ? "Manage Clients after deletion. The exact client was absent."
+          : run.suite_id === "client.delete.selected"
+          ? "Manage Clients after Playwright verified the selected clients were absent."
           : run.suite_id === "client.create.named"
           ? "Grants displayed this client after saving. The client was kept."
           : "Captured in Grants during the test.";
@@ -163,11 +179,7 @@ function renderKeptClients() {
     button.type = "button";
     button.disabled = busy;
     button.setAttribute("aria-label", "Delete " + name);
-    button.addEventListener("click", () => {
-      if (window.confirm("Delete " + name + " from Grants?")) {
-        send("/delete-kept " + name, "Delete " + name);
-      }
-    });
+    button.addEventListener("click", () => send("/delete-kept " + name, "Delete " + name));
     row.append(element("span", name), button);
     return row;
   }));
@@ -203,6 +215,14 @@ function renderRuns() {
   const heading = element("div", undefined, "result-heading");
   heading.append(element("h3", labelFor(run.suite_id)), element("span", statuses[run.outcome], "status " + run.outcome));
   detail.replaceChildren(heading, element("p", run.detail));
+  if (run.project_name) detail.append(element("p", run.project_name, "sample-note"));
+  if (run.validation_messages?.length || run.client_deletions?.length) {
+    const items = run.validation_messages?.length ? run.validation_messages
+      : run.client_deletions.map(({ name, detail }) => name + " · " + detail);
+    const list = element("ul", undefined, "client-results-list");
+    list.append(...items.map((item) => element("li", item)));
+    detail.append(list);
+  }
   if (run.client_name) detail.append(element("p", run.client_name, "sample-note"));
   if (run.sample_client) {
     const note = run.sample_state === "kept" ? " was kept after the check."
@@ -210,7 +230,7 @@ function renderRuns() {
     detail.append(element("p", run.sample_client + note, "sample-note"));
   }
   if (run.cleanup) detail.append(element("p", run.cleanup));
-  if (run.screenshot && !chatScreenshotRunIds.has(run.run_id)) detail.append(screenshotButton(run));
+  if (run.screenshot) detail.append(screenshotButton(run));
   if (run.steps?.length) detail.append(runSteps(run, true));
   const technical = element("details", undefined, "technical");
   technical.append(
@@ -262,7 +282,7 @@ function scrollChat() {
 
 function setBusy(value) {
   busy = value;
-  for (const control of document.querySelectorAll(".suite, .suggestions button, .delete-kept, .client-create-form button, #send, #auth-button, #last-button, #rerun-button")) {
+  for (const control of document.querySelectorAll(".suite, .suggestions button, .delete-kept, .client-create-actions button, #send, #auth-button, #last-button, #rerun-button")) {
     control.disabled = busy;
   }
   get("activity").textContent = busy ? "Request in progress" : "";
@@ -273,18 +293,175 @@ function closeClientForm() {
   activeClientForm = null;
 }
 
-function showClientForm(message, template, onSubmit) {
+function showClientForm(message, token, values = {}, editing = false) {
   closeClientForm();
-  const form = get(template).content.firstElementChild.cloneNode(true);
+  const form = get("client-create-template").content.firstElementChild.cloneNode(true);
   activeClientForm = form;
-  form.querySelector(".cancel-client-create").addEventListener("click", closeClientForm);
+  if (editing) {
+    form.setAttribute("aria-label", "Edit a Grants client");
+    form.querySelector(".client-create-heading h3").textContent = "Edit a client";
+    form.querySelector(".client-create-heading span").hidden = true;
+    form.querySelector('button[type="submit"]').textContent = "Save changes";
+  }
+  for (const [name, value] of Object.entries(values)) {
+    const input = form.elements.namedItem(name);
+    if (input) input.value = value;
+  }
+  form.querySelector(".cancel-client-create").addEventListener("click", () => {
+    if (editing) {
+      submit("/api/chat", { message: "Cancel", client_action: token }, "Cancel", "Canceling the edit…");
+    } else closeClientForm();
+  });
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
-    const response = await onSubmit(Object.fromEntries(new FormData(form)));
-    if (response && activeClientForm === form) closeClientForm();
+    if (busy || activeClientForm !== form) return;
+    const fields = Object.fromEntries(new FormData(form));
+    const result = await submit(editing ? "/api/client-edit" : "/api/client-create",
+      { ...fields, form_id: token }, editing ? "Save client changes" : "Submit client details",
+      "Saving the client in Grants…");
+    if (result?.client_created && activeClientForm === form) closeClientForm();
   });
   message.append(form);
   return form;
+}
+
+function shiftDate(value, days) {
+  const date = new Date(value + "T00:00:00Z");
+  date.setUTCDate(date.getUTCDate() + days);
+  return date.toISOString().slice(0, 10);
+}
+
+function showProjectForm(message, project, editing = false) {
+  closeClientForm();
+  const form = get("project-create-template").content.firstElementChild.cloneNode(true);
+  activeClientForm = form;
+  form.querySelector(".project-client").textContent = project.client;
+  const values = project.values || {};
+  if (editing) {
+    form.setAttribute("aria-label", "Edit a Grants project");
+    form.querySelector(".client-create-heading h3").textContent = "Edit project details";
+    form.querySelector('button[type="submit"]').textContent = "Save changes";
+    for (const [name, value] of Object.entries(values)) {
+      const input = form.elements.namedItem(name);
+      if (input) input.value = value;
+    }
+  }
+  const start = form.elements.namedItem("start");
+  const end = form.elements.namedItem("end");
+  const award = form.elements.namedItem("award_received");
+  const clearance = form.elements.namedItem("clearance");
+  if (editing && values.clearance) {
+    clearance.required = true;
+    clearance.closest("label").querySelector(".client-optional").textContent = "Choose a replacement date to change it.";
+  }
+  const earliest = project.first_year + "-01-01";
+  const latest = project.last_year + "-12-31";
+  start.min = clearance.min = earliest;
+  end.max = clearance.max = latest;
+  start.max = shiftDate(latest, -1);
+  function updateDates(clearInvalid = true) {
+    end.disabled = !start.value || !start.validity.valid;
+    end.min = end.disabled ? earliest : shiftDate(start.value, 1);
+    if (clearInvalid && (end.disabled || (end.value && end.value < end.min))) end.value = "";
+    award.disabled = end.disabled || !end.value || !end.validity.valid;
+    award.min = start.value;
+    award.max = end.value;
+    if (clearInvalid && (award.disabled || (award.value && (award.value < award.min || award.value > award.max)))) award.value = "";
+  }
+  start.addEventListener("change", () => updateDates());
+  end.addEventListener("change", () => updateDates());
+  updateDates(false);
+  const status = form.elements.namedItem("status");
+  for (const choice of project.statuses) {
+    const option = element("option", choice.label);
+    option.value = choice.value;
+    status.append(option);
+  }
+  status.value = editing ? values.status : project.default_status;
+  form.querySelector(".cancel-project-create").addEventListener("click", () =>
+    submit("/api/chat", { message: "Cancel", client_action: project.token }, "Cancel", "Canceling the project request…"));
+  form.addEventListener("submit", (event) => {
+    event.preventDefault();
+    if (busy || activeClientForm !== form) return;
+    updateDates();
+    if (!form.reportValidity() || end.disabled || award.disabled) return;
+    const fields = Object.fromEntries(new FormData(form));
+    submit(editing ? "/api/project-edit" : "/api/project-create", { ...fields, form_id: project.token },
+      editing ? "Save project changes" : "Submit project details", "Saving the project in Grants…");
+  });
+  message.append(form);
+  return form.elements.namedItem("name");
+}
+
+function closeClientChoice() {
+  activeClientChoice?.remove();
+  activeClientChoice = null;
+}
+
+function showClientChoice(message, token, options = ["Auto-generate values", "Enter my details"], field = "client_choice") {
+  closeClientChoice();
+  closeClientForm();
+  const actions = element("div", undefined, "client-create-actions client-create-choices");
+  actions.setAttribute("role", "group");
+  actions.setAttribute("aria-label", field === "client_choice" ? "Choose how to fill client details" : "Client action options");
+  for (const label of options) {
+    const style = label === "Auto-generate values" || label === "Confirm deletion" ? "primary" : "quiet-button";
+    const button = element("button", label, style);
+    button.type = "button";
+    button.addEventListener("click", () => submit("/api/chat", { message: label, [field]: token }, label,
+      "Working in Grants…"));
+    actions.append(button);
+  }
+  activeClientChoice = actions;
+  message.append(actions);
+}
+
+function showClientAction(message, action) {
+  showClientChoice(message, action.token, action.options, "client_action");
+  const choices = action.projects || action.clients;
+  if (!choices) return null;
+  const fieldName = action.projects ? "project_name" : "client_name";
+  const actions = activeClientChoice;
+  const form = element("form", undefined, "client-action-form");
+  const fields = element("fieldset");
+  fields.append(element("legend", action.projects ? "Projects for the selected client" : "Clients in this Grants account"));
+  let firstField;
+  const list = element("div", undefined, "client-picker-list");
+  for (const choice of choices) {
+    const input = element("input");
+    input.name = fieldName;
+    input.type = action.multiple ? "checkbox" : "radio";
+    input.value = choice.name;
+    input.disabled = Boolean(choice.reason);
+    if (!input.disabled) firstField ||= input;
+    const label = element("label", undefined, "client-picker-option");
+    const description = element("span", choice.name);
+    const note = choice.reason || choice.note;
+    if (note) description.append(element("small", note));
+    label.append(input, description);
+    list.append(label);
+  }
+  fields.append(list);
+  if (firstField) {
+    const button = element("button", "Continue", "primary");
+    button.type = "submit";
+    actions.prepend(button);
+  }
+  form.append(fields, actions);
+  activeClientChoice = form;
+  message.append(form);
+  form.addEventListener("submit", (event) => {
+    event.preventDefault();
+    if (busy) return;
+    const names = new FormData(form).getAll(fieldName);
+    if (!names.length) return firstField?.focus();
+    submit("/api/chat", {
+      message: action.projects ? "Choose project" : "Choose clients",
+      client_action: action.token,
+      [action.projects ? "project_names" : "client_names"]: names,
+    }, "Selected " + names.join(", "), "Working in Grants…");
+  });
+  return firstField;
 }
 
 async function submit(path, payload, display, waiting) {
@@ -292,58 +469,41 @@ async function submit(path, payload, display, waiting) {
   setBusy(true);
   appendMessage("user", display);
   const pending = appendMessage("agent", waiting, true);
-  let openedForm = null;
+  let focusField;
   try {
     const seenRuns = new Set(latestState?.runs.map((run) => run.run_id) || []);
     const data = await request(path, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", "X-Grants-Editors": "1" },
       body: JSON.stringify(payload),
     });
-    for (const run of data.state.runs) {
-      if (run.screenshot &&
-          (payload.message === "/result " + run.run_id || !seenRuns.has(run.run_id))) {
-        chatScreenshotRunIds.add(run.run_id);
-      }
-    }
     if (!seenRuns.has(data.state.runs[0]?.run_id)) {
       activeRunId = data.state.runs[0]?.run_id || null;
       if (activeRunId) sessionStorage.setItem("grants-qa-active-result", activeRunId);
     }
     renderState(data.state);
     pending.querySelector(".message-text").textContent = data.reply;
-    for (const run of data.state.runs) {
-      if (payload.message === "/result " + run.run_id || !seenRuns.has(run.run_id)) {
-        if (run.screenshot) pending.append(screenshotButton(run));
-        if (run.steps?.length) pending.append(runSteps(run));
-      }
+    if (data.client_choice_resolved || data.client_action_resolved) closeClientChoice();
+    if (data.project_created || data.project_canceled || data.project_edit_closed || data.client_edit_closed) closeClientForm();
+    if (data.client_choice) showClientChoice(pending, data.client_choice);
+    if (data.client_action) focusField = showClientAction(pending, data.client_action);
+    if (data.client_form) focusField = showClientForm(pending, data.client_form, data.client_form_values).elements.namedItem("name");
+    if (data.client_edit_form) {
+      const { token, values } = data.client_edit_form;
+      focusField = showClientForm(pending, token, values, true).elements.namedItem("name");
     }
-    if (data.client_form) {
-      openedForm = showClientForm(pending, "client-create-template", (values) =>
-        submit("/api/client-create", { ...values, form_id: data.client_form },
-          "Submit client details", "Saving the client in Grants…"));
-    } else if (data.client_delete_form) {
-      openedForm = showClientForm(pending, "client-delete-template", (values) =>
-        submit("/api/client-delete", { ...values, action: "lookup", form_id: data.client_delete_form },
-          "Find the exact client", "Looking up the client in Grants…"));
-      openedForm.elements.namedItem("name").value = data.suggested_name || "";
-    } else if (data.confirm_delete) {
-      openedForm = showClientForm(pending, "client-delete-confirm-template", () =>
-        submit("/api/client-delete", { action: "confirm", form_id: data.confirm_delete },
-          "Confirm deletion", "Deleting the confirmed client in Grants…"));
-      openedForm.querySelector(".client-delete-name").textContent = data.client_name;
-    }
+    if (data.project_form) focusField = showProjectForm(pending, data.project_form);
+    if (data.project_edit_form) focusField = showProjectForm(pending, data.project_edit_form, true);
     return data;
   } catch (error) {
     pending.querySelector(".message-text").textContent = error.message;
   } finally {
     pending.classList.remove("pending");
     setBusy(false);
-    if (openedForm) {
+    if (focusField) {
       const conversation = get("conversation");
-      conversation.scrollBy(0, openedForm.getBoundingClientRect().top - conversation.getBoundingClientRect().top);
-      (openedForm.elements.namedItem("name") || openedForm.querySelector(".cancel-client-create"))
-        .focus({ preventScroll: true });
+      conversation.scrollBy(0, pending.getBoundingClientRect().top - conversation.getBoundingClientRect().top);
+      focusField.focus({ preventScroll: true });
     } else {
       scrollChat();
       get("message").focus({ preventScroll: true });
@@ -360,6 +520,7 @@ function send(message, display = message) {
 
 function signIn(payload, label) {
   closeClientForm();
+  closeClientChoice();
   get("account-dialog").close();
   get("personal-form").reset();
   return submit("/api/session", payload, label, "Signing in with Playwright…");
@@ -405,7 +566,6 @@ get("client-form").addEventListener("submit", (event) => {
 });
 get("auth-button").addEventListener("click", () => {
   get("account-dialog").showModal();
-  get("personal-email").focus();
 });
 get("close-account").addEventListener("click", () => get("account-dialog").close());
 get("close-proof").addEventListener("click", () => get("proof-dialog").close());

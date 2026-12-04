@@ -11,7 +11,11 @@ OVERLAYS = {
     "BaseTest.java": "base", "AuthenticatedBaseTest.java": "base",
     "QaEnvironment.java": "base", "AuthSetup.java": "tests",
 }
-TEST_EXTENSIONS = {"tests/ProjectTest.java": "project-rename.inc", "tests/ClientsTest.java": "client-create.inc"}
+TEST_EXTENSIONS = {
+    "tests/ProjectTest.java": "project-rename.inc",
+    "tests/ClientsTest.java": "client-create.inc",
+    "tests/ProfileTest.java": "profile-update.inc",
+}
 
 
 def replace_once(source, old, new):
@@ -63,12 +67,20 @@ def stage_checkout(repo, workspace):
             if not re.search(r"\bvoid\s+openforgotPassword\s*\(", source):
                 source = re.sub(r"(\bvoid\s+)forgotPasswordButton(\s*\()",
                                 r"\g<1>openforgotPassword\2", source, count=1)
-            for field, variable in (("email", "GRANTS_EMAIL"), ("pass", "GRANTS_PASSWORD")):
+            for field, variable, sample in (("email", "GRANTS_EMAIL", "qa-user@example.test"),
+                                            ("pass", "GRANTS_PASSWORD", "ExamplePassword123!")):
                 source = re.sub(rf'String\s+{field}\s*=\s*"[^"]*";',
-                                f'String {field}=System.getenv("{variable}");', source, count=1)
+                                f'String {field}=System.getenv().getOrDefault("{variable}", "{sample}");',
+                                source, count=1)
         if name == "tests/UpdatePasswordTest.java":
             source = re.sub(r'String\s+currentpass\s*=\s*"[^"]*";',
-                            'String currentpass=System.getenv("GRANTS_PASSWORD");', source, count=1)
+                            'String currentpass=System.getenv().getOrDefault("GRANTS_PASSWORD", "VisibilityExample123!");',
+                            source, count=1)
+        if name == "tests/DashboardTest.java":
+            source = re.sub(r"(?m)^class DashboardTest\b", "public class DashboardTest", source, count=1)
+            if not re.search(r"\bDashboardTest\s*\(\s*\)\s*\{", source):
+                source = re.sub(r"(class DashboardTest[^{]*\{)",
+                                r"\1\n    public DashboardTest() {}\n", source, count=1)
         if name == "pages/DashboardPage.java":
             source = re.sub(r'setName\("Welcome back, [^"]+"\)',
                             'setName(Pattern.compile("^Welcome back,"))', source)

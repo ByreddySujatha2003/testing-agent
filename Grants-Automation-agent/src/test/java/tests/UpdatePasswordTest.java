@@ -14,9 +14,10 @@ public class UpdatePasswordTest extends AuthenticatedBaseTest{
 	public void PasswordVisibilityToggle() {
 	UpdatePasswordPage updatepass=new UpdatePasswordPage(page);
 	updatepass.openUpdatePasswordPaath();
-	updatepass.currPassField(currentpass);
-	updatepass.newPassField("Induzfq@41");
-	updatepass.confPass("Induzfq@41");
+	String examplePassword = "VisibilityExample123!";
+	updatepass.currPassField(examplePassword);
+	updatepass.newPassField(examplePassword);
+	updatepass.confPass(examplePassword);
 	updatepass.verifyPasswordToggle("current",page.locator("#currentPassword"));
     updatepass.verifyPasswordToggle("new",page.locator("#newPassword"));
     updatepass.verifyPasswordToggle("confirmed",page.locator("#confirmPassword"));

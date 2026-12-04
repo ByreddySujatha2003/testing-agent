@@ -21,7 +21,7 @@
           <strong>Testing as</strong>
           <span id="auth-status">Checking setup</span>
         </div>
-        <button type="button" class="primary" id="auth-button">Use my Grants account</button>
+        <button type="button" class="primary" id="auth-button">Switch account</button>
       </div>
     </div>
   </header>
@@ -90,6 +90,11 @@
       <button type="button" class="quiet-button" id="close-account">Close</button>
     </div>
     <div class="account-options">
+      <section class="account-option">
+        <h3>Configured QA account</h3>
+        <p>Use the account saved on this Mac.</p>
+        <button type="button" class="primary" id="use-default" autofocus>Use configured account</button>
+      </section>
       <form id="personal-form" class="account-option">
         <h3>Your Grants account</h3>
         <p>Use your account for tests in this browser session.</p>
@@ -99,11 +104,6 @@
         <input type="password" id="personal-password" maxlength="1024" autocomplete="current-password" required>
         <button type="submit" class="primary">Sign in with my account</button>
       </form>
-      <section class="account-option">
-        <h3>Configured QA account</h3>
-        <p>Use the account saved on this Mac.</p>
-        <button type="button" class="quiet-button" id="use-default">Use configured account</button>
-      </section>
       <form id="client-form" class="account-option">
         <h3>QA client for project checks</h3>
         <p id="client-help">Create or choose a dedicated QA client in Grants. Enter its exact name here or leave it blank to use the default.</p>
@@ -130,19 +130,27 @@
         <span>Kept after saving</span>
       </div>
       <label>Client name
-        <input name="name" maxlength="200" required>
+        <input name="name" required>
       </label>
       <label>Recipient organization
-        <input name="organization" maxlength="200" required>
+        <input name="organization" required>
       </label>
       <label>Street address
-        <input name="address" maxlength="200" required>
+        <textarea name="address" rows="2" required></textarea>
       </label>
-      <label>City, state and ZIP
-        <input name="location" placeholder="Springfield, IL 62701" maxlength="200" required>
-      </label>
+      <div class="client-locality">
+        <label>City
+          <input name="city" required>
+        </label>
+        <label>State
+          <input name="state" required>
+        </label>
+        <label>ZIP
+          <input name="zip" required>
+        </label>
+      </div>
       <label>Client description <span class="client-optional">Optional</span>
-        <textarea name="description" rows="2" maxlength="500"></textarea>
+        <textarea name="description" rows="2"></textarea>
       </label>
       <div class="client-create-actions">
         <button type="submit" class="primary">Create client</button>
@@ -150,25 +158,40 @@
       </div>
     </form>
   </template>
-  <template id="client-delete-template">
-    <form class="client-create-form" aria-label="Find client to delete">
-      <h3>Find client to delete</h3>
-      <label>Exact client name
-        <input name="name" maxlength="200" required>
+  <template id="project-create-template">
+    <form class="client-create-form project-create-form" aria-label="Create a Grants project">
+      <div class="client-create-heading">
+        <h3>Create a project</h3>
+        <span class="project-client"></span>
+      </div>
+      <label>Project name
+        <input name="name" required>
+      </label>
+      <label>Description
+        <textarea name="description" rows="2" required></textarea>
+      </label>
+      <label>Award identification number
+        <input name="award_id" pattern="[A-Z0-9\-]+" title="Uppercase letters, numbers and hyphens" required>
+        <small class="client-optional">Use uppercase letters, numbers and hyphens.</small>
+      </label>
+      <label>UEI
+        <input name="uei" pattern="[A-Z0-9]{12}" title="Exactly 12 uppercase letters or numbers" required>
+        <small class="client-optional">Enter exactly 12 uppercase letters or numbers.</small>
+      </label>
+      <div class="project-dates">
+        <label>Start date <input type="date" name="start" required></label>
+        <label>End date <input type="date" name="end" required disabled></label>
+        <label>Award received date <input type="date" name="award_received" required disabled></label>
+        <label>Environmental clearance date <span class="client-optional">Optional</span>
+          <input type="date" name="clearance">
+        </label>
+      </div>
+      <label>Award status
+        <select name="status" required></select>
       </label>
       <div class="client-create-actions">
-        <button type="submit" class="primary">Find client</button>
-        <button type="button" class="quiet-button cancel-client-create">Cancel</button>
-      </div>
-    </form>
-  </template>
-  <template id="client-delete-confirm-template">
-    <form class="client-create-form" aria-label="Confirm client deletion">
-      <h3>Delete this client from Grants?</h3>
-      <p class="client-delete-name"></p>
-      <div class="client-create-actions">
-        <button type="submit" class="primary danger-button">Confirm deletion</button>
-        <button type="button" class="quiet-button cancel-client-create">Cancel</button>
+        <button type="submit" class="primary">Create project</button>
+        <button type="button" class="quiet-button cancel-project-create">Cancel</button>
       </div>
     </form>
   </template>

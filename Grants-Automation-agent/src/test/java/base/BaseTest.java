@@ -37,6 +37,11 @@ public class BaseTest {
 	    context = browser.newContext();
 	    page = context.newPage();
 	}
+
+	protected void recordStep(String description) {
+	    test.info(description);
+	}
+
 @AfterMethod
 public void tearDown(ITestResult result) {
 	page.waitForTimeout(10000);

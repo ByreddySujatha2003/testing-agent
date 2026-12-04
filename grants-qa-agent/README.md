@@ -14,11 +14,11 @@ Use `--port 8766` if port 8765 is taken. Run `python3 -m qa_agent` without `--we
 
 ## Demonstrate to a client
 
-From the browser, click **Use my Grants account** at the top of the page and choose the configured QA account or your own Grants account. A personal account uses the same QA application and has its own login session and run history.
+From the browser, click **Switch account** at the top of the page and choose the configured QA account or your own Grants account. A personal account uses the same QA application and has its own login session and run history.
 
-Choose **Create a client** under **Clients**, or ask **“Create client”** in chat. Both open the same form. Fill in the name, organization, street address, and city/state/ZIP. A description is optional. Submit once to run Playwright directly and keep the saved client in Grants. The form fields go only to the QA runner. The named result and screenshot are visible in the browser session that submitted the form.
+Choose **Create a client** or type **Create client**. Then select **Auto-generate values** for a unique client name and generated sample details, or select **Enter my details** to complete the form. You can also type your choice in chat. The form requires Name, Recipient organization, Street address, City, State and ZIP. Client description is optional. Playwright enters those values in Grants and verifies the saved client after reopening Manage Clients. The result shows the exact client name and a full-page screenshot when available.
 
-For a project demo, first create or choose a dedicated QA client in Grants. Enter its exact name under **Use my Grants account → QA client for project checks**, or leave that selection blank to use the configured client. Try **“Can you test creating a new project?”** or **“Can you test whether changing a project’s name sticks?”** Open **View screenshot** in the result to show the sample row before cleanup. **Technical details** has the Java method and run ID.
+For a project demo, first create or choose a dedicated QA client in Grants. Enter its exact name under **Switch account → QA client for project checks**, or leave that selection blank to use the configured client. Try **“Can you test creating a new project?”** or **“Can you test whether changing a project’s name sticks?”** Open **View screenshot** in the result to show the sample row before cleanup. **Technical details** has the Java method and run ID.
 
 Use **What we can check** to search all Grants-Automation areas. Existing methods with interactive email codes, account changes, or reports that need a prepared fixture show **Needs setup** with the reason. The full Grants reporting workflow is available as a separate action and uses the existing end-to-end sequence.
 
@@ -26,17 +26,21 @@ Playwright saves cropped screenshots of the synthetic test records. The current 
 
 ## Client workflow and evidence
 
-**Create a client** saves the entered record permanently in Grants. **Delete a client by name** first finds the exact record with the selected account and shows the proposed deletion. Confirm only after reviewing the match. The runner checks that the client has zero projects and verifies that it is absent after reopening Manage Clients.
+Choose **Delete a client by name**, select one or more clients, and review their project counts. Choose **Confirm deletion** or **Cancel**. The runner uses Grants' Delete action and verifies that the selected clients are absent after reopening Manage Clients. Choose **Edit a client**, select one client, and change any of its prefilled details. Playwright verifies the saved values by reopening the client editor in Grants.
 
 Use **Recent results → What happened** for runner steps, **View full-page screenshot** where a screenshot was captured, and **Technical details** for the TestNG method and run ID. Browser results remain available on reload. After a service restart, sign back in with the same personal Grants account to reopen its history.
 
 The browser catalog is defined in `qa_agent/catalog.json` and `Catalog.list_checks()` in `qa_agent/catalog.py`. The named client methods are in `java/client-create.inc`. The runner stages them into the Grants-Automation Java test class in a temporary workspace.
 
+In **Projects**, choose **Create a project**, select one client from the signed-in account, then choose **Auto-generate values** or **Enter my details**. Playwright keeps the project in Grants and verifies it after reopening that client's project list. **Check create project field validations** submits the blank form and shows Grants' messages in chat.
+
+Choose **Edit project details**, select one client and one of its projects, then update the prefilled form. Playwright reopens the project editor after saving to verify the changes. **Reject an invalid UEI** uses fixed examples covering a short UEI and a UEI with an invalid character.
+
 ## Previously kept samples
 
 The browser has one client creation check. Existing kept sample records are still available to their original Grants account. Sign in again if the agent asks to refresh the account before deleting a sample.
 
-The selected Grants account can find previously kept samples under **Kept clients**, even if the agent restarts or you sign in again. Use **Delete** beside the exact sample, or ask **“Delete QA Demo Client …”** with its full name. “Delete the kept sample” works when the selected Grants account has exactly one kept sample. The deletion check verifies the exact sample has zero projects before removal and confirms that it disappears from the list.
+The browser that created a kept sample can find it under **Kept clients** when using the same Grants account. Use **Delete** beside the sample, or ask to delete it by its full name, such as **QA Client 4827**. Both open the same confirmation as **Delete a client by name**.
 
 New demo captures show the full Grants page with the test record visible. They cover other client or project rows and identifying account information on the shared UI. Older run screenshots retain their original framing.
 
@@ -66,9 +70,13 @@ Gemma defaults to the local llama.cpp API at port 8080 and sends the messages-on
 
 The shared frontend uses HTTP Basic sign-in on the HTTPS ngrok URL. Set `QA_WEB_PUBLIC_ORIGIN` to that URL's origin and `QA_WEB_AUTH_FILE` to an owner-only file containing one `username:password` entry. Set `QA_WEB_RUN_DIR` to a separate folder for the runs and saved QA session created by this shared instance. To keep the existing public model API on the same domain, set `QA_WEB_FORWARD_LOCAL_MODEL=true` and point the ngrok tunnel to the QA frontend port. Only the exact `POST /v1/chat/completions` route forwards to Gemma on port 8080. The shared sign-in grants access to the frontend, test controls, verdicts, and the cropped screenshots of synthetic records. Raw reports and full-page screenshots remain in the local runner directory.
 
-The shared Playwright runner reads `target/qa-share/runner.env`. Set the four values there as plain `KEY=value` lines without surrounding quotes. Use the application origin for `GRANTS_URL`, the exact QA client name for `GRANTS_TEST_CLIENT`, and the dedicated QA account for `GRANTS_EMAIL` and `GRANTS_PASSWORD`. The web process picks up saved changes on the next request. Click **Sign in** and choose the configured QA account to refresh its login state. Developers may use their own Grants account through the same picker. That account and its results are scoped to their browser session. Choosing the configured account clears their personal session. Both accounts use the configured QA origin and dedicated QA client. The model client uses its own configuration and receives only the sanitized request, public catalog, and previous suite outcomes. For a separate local CLI, set `QA_RUNNER_ENV_FILE` to the absolute path of the runner file or export the same four variables in your shell.
+The shared Playwright runner reads `target/qa-share/runner.env`. Set the four values there as plain `KEY=value` lines without surrounding quotes. Use the application origin for `GRANTS_URL`, the exact QA client name for `GRANTS_TEST_CLIENT`, and the dedicated QA account for `GRANTS_EMAIL` and `GRANTS_PASSWORD`. The web process picks up saved changes on the next request. Use **Switch account** to choose the configured QA account or sign in with your own Grants account. Chats and results are scoped to each browser. Browsers that use the same verified credentials reuse the Grants session for that account. Use `/auth` to explicitly refresh that session. Both account options use the configured QA origin and dedicated QA client. The model client uses its own configuration and receives only the sanitized request, public catalog, and previous suite outcomes. For a separate local CLI, set `QA_RUNNER_ENV_FILE` to the absolute path of the runner file or export the same four variables in your shell.
 
-Every suite launched through the agent opens Chromium visibly. The agent deliberately does not support a headless override, so test actions can be observed.
+Automated Profile checks use the current Grants QA account and its saved Playwright login. Use **Switch account** to change between the configured account and your own Grants account.
+
+Login and Forgot Password tests use `BaseTest` and start in a fresh browser session. The other modules use `AuthenticatedBaseTest` and load the selected Grants account’s saved session. A successful **Sign out** ends that session. Use **Switch account** to sign in again before running authenticated checks.
+
+The agent runs checks in headless Chromium. To watch **Cancel the client form**, run it from the local Grants QA page at `http://127.0.0.1:8765/`. That check opens a visible Chromium window and slows down the form steps. **Open profile in Grants** verifies that the selected account can open its Profile editor. Create, rename, delete, and profile updates use the signed-in Grants account on the configured site. To see saved changes, refresh that site in your own browser while signed in to the same account. The chat shows results and reasons. Screenshots and technical details are available under **Recent results**.
 
 The active setup uses `target/qa-share/frontend-access.txt` for the developer sign-in. Share those credentials privately. The share controller process IDs and logs are in the same folder. Configure the QA account and dedicated test client in the shared frontend process environment for live runs.
 
@@ -88,7 +96,7 @@ Set `QA_MODEL_PROVIDER=openai` and `OPENAI_MODEL` to a Chat Completions model av
 | `/result <run_id>` | Read a completed run from local storage |
 | `/quit` | Exit |
 
-Local commands work while the model service is offline. For a single command, run `python3 -m qa_agent '/run project.create.uei'`. Every suite launched through the agent opens Chromium visibly. Set `GRANTS_RUN_TIMEOUT` to override the 240-second deadline. Set `GRANTS_MAVEN_OFFLINE=true` to run Maven with cached dependencies.
+Local commands work while the model service is offline. For a single command, run `python3 -m qa_agent '/run project.create.uei'`. Set `GRANTS_RUN_TIMEOUT` to override the 240-second deadline. Set `GRANTS_MAVEN_OFFLINE=true` to run Maven with cached dependencies.
 
 Each verdict includes its Java method, invocation counts, run ID and links to existing evidence under `target/qa-agent/runs`. Authentication state is stored under `target/qa-agent/auth`. If a saved session expires, refresh it with `/auth`. If the report flags failed cleanup, use the run ID and local report to identify the disposable project.
 

@@ -1,14 +1,18 @@
 package tests;
+import java.util.regex.Pattern;
+
 import org.testng.Assert;
 import org.testng.annotations.Test;
 import com.microsoft.playwright.Page;
 import com.microsoft.playwright.assertions.PlaywrightAssertions;
-import com.microsoft.playwright.options.AriaRole;
 import base.AuthenticatedBaseTest;
 //import base.BaseTest;
 import pages.DashboardPage;
 //import pages.LoginPage;
-class DashboardTest extends AuthenticatedBaseTest{
+public class DashboardTest extends AuthenticatedBaseTest{
+	public DashboardTest() {
+	}
+
 	public DashboardTest(Page page) {
 		this.page=page;
 	}
@@ -39,22 +43,9 @@ class DashboardTest extends AuthenticatedBaseTest{
     }
 	@Test
 	public void darkorLightMode() {
-		DashboardPage dashboard=new DashboardPage(page);
+		DashboardPage dashboard = new DashboardPage(page);
 		dashboard.openDashboard();
-		String before=dashboard.getCurrentMode();
-		System.out.println(before);
-		if(before.equals("Light")) {
-		page.getByRole(AriaRole.BUTTON, new Page.GetByRoleOptions().setName("Switch to Dark Mode")).click();
-		String after=dashboard.getCurrentMode();
-		Assert.assertEquals(after,"Dark");
-		System.out.println("after "+after);
-		}		
-		if(before.equals("Dark")) {
-			page.getByRole(AriaRole.BUTTON, new Page.GetByRoleOptions().setName("Switch to Light Mode")).click();
-			String after=dashboard.getCurrentMode();
-			Assert.assertEquals(after,"Light");
-			System.out.println("after "+after);
-		}
+		dashboard.switchTheme();
 	}
 	
 	@Test
@@ -71,16 +62,24 @@ class DashboardTest extends AuthenticatedBaseTest{
 	}
 	@Test
 	public void fullScreenButton() {
-		DashboardPage dashboard=new DashboardPage(page);
+		DashboardPage dashboard = new DashboardPage(page);
 		dashboard.openDashboard();
-		page.waitForTimeout(3000);
-		dashboard.toggleFullScreen();
+		dashboard.enterFullScreen();
+		recordStep("Entered full screen.");
+		dashboard.exitFullScreen();
+		recordStep("Exited full screen and returned to the normal browser view.");
 	}
 	@Test
 	public void logOut() {
 		DashboardPage dashboard=new DashboardPage(page);
-		dashboard.openDashboard();
 		dashboard.logOut();
-		PlaywrightAssertions.assertThat(page).hasURL("https://qa.example.test/login/");
+		assertSignedOut();
+		dashboard.openDashboard();
+		assertSignedOut();
+	}
+
+	private void assertSignedOut() {
+		PlaywrightAssertions.assertThat(page).hasURL(Pattern.compile("/login/?(?:[?#].*)?$"));
+		PlaywrightAssertions.assertThat(page.locator("#email")).isVisible();
 	}
 }

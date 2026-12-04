@@ -11,8 +11,11 @@ public class ForgotPage {
     public ForgotPage(Page page) {
         this.page = page;
     }
+    public Locator emailInput() {
+        return page.locator("#email");
+    }
     public void enterEmail(String email) {
-    	page.locator("#email").fill(email);;
+        emailInput().fill(email);
     }
     public String emailDoesntExistError() {
     	return page.getByRole(AriaRole.PARAGRAPH)

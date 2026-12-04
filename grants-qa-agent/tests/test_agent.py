@@ -1,17 +1,21 @@
+import hashlib
 import io
 import json
 import tempfile
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from threading import Event
 from urllib.error import HTTPError
 from unittest.mock import MagicMock, patch
 
 from qa_agent.catalog import Catalog
-from qa_agent.chat import Chat, client_creation_approach
+from qa_agent.chat import Chat, client_creation_approach, project_creation_request
 from qa_agent.model_client import ModelClient, ProviderError
 from qa_agent.results import read_report
 from qa_agent.runner import Runner
-from qa_agent.web import WebAccess, WebApp
+from qa_agent.web import Handler, WebAccess, WebApp
+from qa_agent.workspace import stage_checkout
 
 
 class FakeTransport:
@@ -35,6 +39,14 @@ class CatalogTests(unittest.TestCase):
     def test_positive_scenario_metadata_is_available_to_the_ui(self):
         check = next(suite for suite in Catalog().list_checks() if suite["id"] == "auth.login.valid")
         self.assertEqual(check["scenario_type"], "positive")
+
+    def test_open_forgot_password_belongs_to_sign_in(self):
+        catalog = Catalog()
+        checks = catalog.list_checks()
+        opener = next(suite for suite in checks if suite["id"] == "auth.login.forgot")
+        self.assertEqual(opener["area"], "Sign-in")
+        self.assertFalse(any(suite["area"] == "Forgot Password" for suite in checks))
+        self.assertEqual(catalog.require("recovery.email.required")["method"], "withoutEmail")
 
 
 class ModelTests(unittest.TestCase):
@@ -111,10 +123,33 @@ class FakeRunner:
 
 
 class ChatTests(unittest.TestCase):
+    def test_open_profile_requests_run_the_editor_check_without_the_model(self):
+        runner = FakeRunner()
+        chat = Chat(Catalog(), runner, model=None)
+        for request in ("Open profile in Grants", "Can you open my profile?", "/run profile.details.edit"):
+            chat.turn(request)
+        self.assertEqual(runner.calls, [("profile.details.edit", None)] * 3)
+
+    def test_profile_update_requests_run_the_automated_check(self):
+        runner = FakeRunner()
+        chat = Chat(Catalog(), runner, model=None)
+        for request in ("Update profile", "Test profile phone update", "Can you test update profile details?",
+                        "Run the profile update suite"):
+            chat.turn(request)
+        self.assertEqual(runner.calls, [("profile.phone.update", None)] * 4)
+
+    def test_project_validation_request_does_not_open_the_creation_flow(self):
+        runner = FakeRunner()
+        chat = Chat(Catalog(), runner, model=None, include_evidence=False, browser_id="test-browser")
+        self.assertTrue(project_creation_request("Create a project"))
+        self.assertFalse(project_creation_request("Check create project field validations"))
+        self.assertIn("Check create project field validations", chat.turn("Check create project field validations"))
+        self.assertEqual(runner.calls, [("project.create.required", None)])
+
     def test_browser_lists_one_client_creation_check(self):
         catalog = Catalog()
         checks = {check["id"]: check for check in catalog.list_checks()}
-        self.assertEqual(checks["client.create.named"]["action"], "client_form")
+        self.assertEqual(checks["client.create.named"]["title"], "Create a client")
         self.assertNotIn("client.create.saved", checks)
         self.assertNotIn("client.create.keep", checks)
         listing = Chat(catalog, FakeRunner(), None, include_evidence=False).turn("/list")
@@ -122,7 +157,7 @@ class ChatTests(unittest.TestCase):
         self.assertNotIn("Test client creation and clean up", listing)
         self.assertNotIn("Create and keep a sample client", listing)
 
-    def test_named_creation_routes_to_a_form_and_never_to_cleanup(self):
+    def test_plain_create_requests_require_the_client_details(self):
         runner = FakeRunner()
         chat = Chat(Catalog(), runner, model=None)
         for request in ("create client", "create client but dont delete it",
@@ -194,28 +229,124 @@ class ChatTests(unittest.TestCase):
 
 
 class RunnerTests(unittest.TestCase):
+    def test_manual_client_fields_require_presence_and_preserve_text(self):
+        fields = {"name": "Fixture Client", "organization": "Community 17?", "address": "Unit 2 / East",
+                  "city": "Custom City 77", "state": "Region 9 - North", "zip": "A7-B 22"}
+        self.assertEqual(Runner._validated_client_fields(fields), fields | {"description": ""})
+        description = "First line\nSecond line"
+        self.assertEqual(Runner._validated_client_fields(fields | {"description": description})["description"], description)
+        for field in fields:
+            with self.subTest(field=field), self.assertRaisesRegex(ValueError, "Enter the"):
+                Runner._validated_client_fields(fields | {field: "   "})
+
+    def test_auto_generated_client_details_meet_form_requirements(self):
+        runner = Runner(Catalog(), {})
+        first = runner._generated_client_fields("000000000001")
+        second = runner._generated_client_fields("000000000002")
+        for field in ("name", "organization", "address", "description"):
+            self.assertTrue(first[field].strip())
+            self.assertNotEqual(first[field], second[field])
+        self.assertEqual((second["city"], second["state"], second["zip"]), ("Boston", "MA", "02108"))
+        self.assertEqual(first["name"], "QA Client 1001")
+
+    def test_project_fields_follow_grants_format_and_date_rules(self):
+        options = {"first_year": 2000, "last_year": 2050, "statuses": [{"value": "41", "label": "Applied"}]}
+        valid = {"name": "Project", "description": "Example", "award_id": "QA-123" * 30,
+                 "uei": "ABCD12345678", "start": "2026-12-10", "end": "2026-12-12",
+                 "award_received": "2026-12-12", "status": "41"}
+        self.assertEqual(Runner._validated_project_fields(valid, options), valid | {"clearance": ""})
+        for key, value in (("uei", "abcd12345678"), ("uei", "ABCD1234567"),
+                           ("award_id", "QA_123"), ("award_id", "qa-123"), ("end", "2026-12-10"),
+                           ("award_received", "2026-12-09"), ("award_received", "2026-12-13"), ("status", "99")):
+            with self.subTest(key=key, value=value), self.assertRaises(ValueError):
+                Runner._validated_project_fields(valid | {key: value}, options)
+        generated = Runner.generated_project_fields(options)
+        self.assertEqual(Runner._validated_project_fields(generated, options), generated)
+        self.assertRegex(generated["name"], r"^QA Project [0-9]{4}$")
+
+    def test_client_picker_requires_data_from_the_runner(self):
+        with tempfile.TemporaryDirectory() as temp:
+            runner = Runner(Catalog(), {}, Path(temp))
+            with patch.object(runner, "_execute", return_value={"outcome": "passed", "detail": "Loaded."}):
+                result = runner.list_selectable_clients("test-browser")
+            self.assertEqual(result["outcome"], "blocked")
+            self.assertIn("client list could not be read", result["detail"])
+
+    def test_update_accepts_generated_style_client_names(self):
+        runner = Runner(Catalog(), {})
+        baseline = {"name": "QA Client 2052", "organization": "Organization", "address": "123 Main Street",
+                    "city": "Madison", "state": "WI", "zip": "53701", "description": ""}
+        with patch.object(runner, "_run") as run:
+            runner.update_client(baseline["name"], baseline | {"name": "QA Client 4827"}, baseline, "test-browser")
+        self.assertEqual(run.call_args.kwargs["client_fields"]["name"], "QA Client 4827")
+
+    def test_sign_out_uses_and_clears_the_saved_session_for_the_selected_account(self):
+        with tempfile.TemporaryDirectory() as temp:
+            env = {"GRANTS_URL": "https://qa.example.test", "GRANTS_EMAIL": "qa@example.test",
+                   "GRANTS_PASSWORD": "fixture-password"}
+            catalog = Catalog()
+            runner = Runner(catalog, env, Path(temp))
+            suite = catalog.require("dashboard.session.logout")
+            auth = runner.saved_auth_path()
+            auth.parent.mkdir()
+            auth.write_text('{"cookies":[],"origins":[]}')
+            identity = hashlib.sha256(f'{env["GRANTS_URL"]}\n{env["GRANTS_EMAIL"]}'.encode()).hexdigest()
+            auth.with_suffix(".owner").write_text(runner._auth_identity(identity, auth))
+            folder = Path(temp) / "run"
+            folder.mkdir()
+            process = MagicMock()
+            process.wait.return_value = 0
+            def launch_snapshot(command, **kwargs):
+                snapshot = next(arg.split("=", 1)[1] for arg in command if arg.startswith("-Dqa.auth.file="))
+                self.assertNotEqual(Path(snapshot), auth)
+                self.assertEqual(Path(snapshot).read_bytes(), auth.read_bytes())
+                return process
+            with patch("qa_agent.runner.stage_checkout"), \
+                    patch("qa_agent.runner.subprocess.Popen", side_effect=launch_snapshot) as launch, \
+                    patch("qa_agent.runner.read_report", return_value={"outcome": "passed"}):
+                runner._execute(suite, "tests.DashboardTest#logOut", folder)
+            self.assertNotIn("GRANTS_EMAIL", launch.call_args.kwargs["env"])
+            self.assertNotIn("GRANTS_PASSWORD", launch.call_args.kwargs["env"])
+            self.assertFalse(auth.exists())
+            self.assertFalse(auth.with_suffix(".owner").exists())
+
+    def test_authenticated_check_rejects_a_session_for_another_account(self):
+        with tempfile.TemporaryDirectory() as temp:
+            origin = "https://qa.example.test"
+            runner = Runner(Catalog(), {"GRANTS_URL": origin, "GRANTS_EMAIL": "new@example.test"}, Path(temp))
+            auth = runner.saved_auth_path()
+            auth.parent.mkdir()
+            auth.write_text('{"cookies":[],"origins":[]}')
+            old_identity = hashlib.sha256(f"{origin}\nprevious@example.test".encode()).hexdigest()
+            auth.with_suffix(".owner").write_text(runner._auth_identity(old_identity, auth))
+            with patch("qa_agent.runner.stage_checkout") as stage:
+                result = runner.get_run_result(runner.run_suite("profile.edit.cancel"))
+            stage.assert_not_called()
+            self.assertEqual(result["stage"], "authentication")
+            self.assertIn("selected Grants account", result["detail"])
+
     def test_runner_uses_bundled_java_project_by_default(self):
         project = Path(__file__).resolve().parents[2] / "Grants-Automation-agent"
         self.assertEqual(Runner(Catalog(), {}).repo, project)
         self.assertTrue((project / "pom.xml").is_file())
 
-    def test_browser_is_visible_for_agent_runs_even_with_headless_override(self):
-        suite = {"id": "demo.check", "class": "tests.HomeTest", "method": "loadHome", "invocations": 1}
-        for configured in (None, "true"):
-            with self.subTest(configured=configured), tempfile.TemporaryDirectory() as temp:
-                env = {"GRANTS_URL": "https://qa.example.test"}
-                if configured is not None:
-                    env["GRANTS_HEADLESS"] = configured
-                runner = Runner(Catalog(), env, Path(temp))
-                folder = Path(temp) / "run"
-                folder.mkdir()
-                process = MagicMock()
-                process.wait.return_value = 0
-                with patch("qa_agent.runner.stage_checkout"), \
-                        patch("qa_agent.runner.subprocess.Popen", return_value=process) as launch, \
-                        patch("qa_agent.runner.read_report", return_value={"outcome": "passed"}):
-                    runner._execute(suite, "tests.HomeTest#loadHome", folder)
-                self.assertIn("-Dqa.headless=false", launch.call_args.args[0])
+    def test_open_profile_requires_the_selected_grants_session(self):
+        with tempfile.TemporaryDirectory() as temp:
+            catalog = Catalog()
+            runner = Runner(catalog, {"GRANTS_URL": "https://qa.example.test"}, Path(temp))
+            with patch("qa_agent.runner.stage_checkout") as stage:
+                result = runner.get_run_result(runner.run_suite("profile.details.edit"))
+            stage.assert_not_called()
+            self.assertIn("Switch account", result["detail"])
+
+    def test_staged_browser_launch_uses_client_cancel_flag(self):
+        with tempfile.TemporaryDirectory() as temp:
+            workspace = Path(temp)
+            stage_checkout(Runner(Catalog(), {}).repo, workspace)
+            source = (workspace / "src/test/java/base/BaseTest.java").read_text()
+            self.assertIn('Boolean.getBoolean("qa.client.cancel.visible")', source)
+            self.assertIn(".setHeadless(!watchCancel)", source)
+            self.assertNotIn(".setHeadless(false)", source)
 
 
 class ReportTests(unittest.TestCase):
@@ -287,6 +418,267 @@ class ReportTests(unittest.TestCase):
 
 
 class PublicWebTests(unittest.TestCase):
+    def test_client_form_survives_restart_and_submits_only_once_for_its_browser_and_account(self):
+        handler = object.__new__(Handler)
+        catalog = Catalog()
+        env = {"GRANTS_URL": "https://qa.example.test", "GRANTS_EMAIL": "dev@example.test"}
+        with tempfile.TemporaryDirectory() as directory:
+            storage = Path(directory)
+            original = WebApp(catalog, Runner(catalog, env, storage))
+            original.persist_browser_key()
+            session, cookie = original.browser_session(None)
+            choice = handler._client_request(session, "Create a client")
+            self.assertEqual(choice["reply"], "How would you like to fill the client details?")
+            self.assertNotIn("client_form", choice)
+            form = handler._client_request(session, "I want to give my own inputs")
+            payload = {"form_id": form["client_form"], "name": "River Valley"}
+
+            restarted = WebApp(catalog, Runner(catalog, env, storage))
+            restarted.persist_browser_key()
+            resumed, _ = restarted.browser_session(cookie)
+            resumed.runner.create_named_client = MagicMock(return_value="a" * 32)
+            resumed.chat.get_result = MagicMock(return_value={"outcome": "passed"})
+            resumed.chat.command = MagicMock(return_value="Passed · Create a client")
+            self.assertTrue(handler._submit_client_form(resumed, payload)["client_created"])
+            self.assertTrue(handler._submit_client_form(resumed, payload)["client_created"])
+            resumed.runner.create_named_client.assert_called_once_with(payload, resumed.browser_id)
+            another_browser, _ = restarted.browser_session(None)
+            with self.assertRaisesRegex(ValueError, "different account"):
+                handler._submit_client_form(another_browser, payload)
+            resumed.runner.base_env = env | {"GRANTS_EMAIL": "another@example.test"}
+            with self.assertRaisesRegex(ValueError, "different account"):
+                handler._submit_client_form(resumed, payload)
+
+    def test_client_creation_uses_sample_only_after_an_explicit_auto_choice(self):
+        handler = object.__new__(Handler)
+        session = MagicMock()
+        session.client_action = None
+        session.runner._origin.return_value = "https://qa.example.test"
+        session.runner.environment.return_value = {"GRANTS_EMAIL": "dev@example.test"}
+        session.turn.return_value = "Passed · Create and keep a sample client"
+        session.client_choice = None
+        choices = handler._client_request(session, "Create client")
+        ambiguous = handler._client_request(session, "yes")
+        self.assertEqual(ambiguous["client_choice"], choices["client_choice"])
+        session.turn.assert_not_called()
+        saved = handler._client_request(session, "Please generate the values for me", choices["client_choice"])
+        self.assertTrue(saved["client_choice_resolved"])
+        session.turn.assert_called_once_with("/run client.create.keep")
+        with self.assertRaisesRegex(ValueError, "start a new request"):
+            handler._client_request(session, "Auto-generate values", choices["client_choice"])
+
+    def test_client_creation_prefills_custom_details_for_review(self):
+        handler = object.__new__(Handler)
+        session = MagicMock()
+        session.client_choice = None
+        session.client_action = None
+        session.app.browser_key = b"client-form-test"
+        session.browser_id = "test-browser"
+        session.runner._origin.return_value = "https://qa.example.test"
+        session.runner.environment.return_value = {"GRANTS_EMAIL": "dev@example.test"}
+        handler._client_request(session, "Create a client named River Valley")
+        form = handler._client_request(session, "Enter my details")
+        self.assertEqual(form["client_form_values"], {"name": "River Valley"})
+        session.runner.create_named_client.assert_not_called()
+
+    def test_multiple_clients_require_a_selection_and_matching_confirmation(self):
+        handler = object.__new__(Handler)
+        session = MagicMock()
+        session.client_action = None
+        session.runner._origin.return_value = "https://qa.example.test"
+        session.runner.environment.return_value = {"GRANTS_EMAIL": "dev@example.test"}
+        session.runner.list_selectable_clients.return_value = {"outcome": "passed", "client_candidates": [
+            {"name": "River Valley", "can_delete": True, "can_rename": True},
+            {"name": "Hilltop", "can_delete": True, "can_rename": True},
+            {"name": "Has Projects", "can_delete": True, "can_rename": True, "project_count": 2},
+        ]}
+        question = handler._client_request(session, "/run client.delete.named")["client_action"]
+        self.assertTrue(question["multiple"])
+        self.assertEqual(question["clients"][0], {"name": "Has Projects", "reason": "", "note": "2 projects"})
+        rejected = handler._client_request(session, "Choose clients", action_token=question["token"],
+                                           client_names=["River Valley", "Different Account Client"])
+        confirm = handler._client_request(session, "Choose clients", action_token=rejected["client_action"]["token"],
+                                          client_names=["River Valley", "Has Projects"])
+        self.assertIn("Confirm deletion of 2 selected clients", confirm["reply"])
+        self.assertIn("Has Projects · 2 projects", confirm["reply"])
+        self.assertIn("Deletion is permanent", confirm["reply"])
+        confirmation = handler._client_request(session, "Confirm delete Another Client")
+        self.assertIn("Confirm deletion of 2 selected clients", confirmation["reply"])
+        session.runner.delete_selected_clients.assert_not_called()
+        handler._client_request(session, "Confirm deletion", action_token=confirmation["client_action"]["token"])
+        session.runner.list_selectable_clients.assert_called_once_with(session.browser_id)
+        session.runner.delete_selected_clients.assert_called_once_with(["River Valley", "Has Projects"], session.browser_id)
+        self.assertIsNone(session.client_action)
+
+    def test_client_edit_loads_one_record_and_saves_only_after_form_submission(self):
+        handler = object.__new__(Handler)
+        session = MagicMock()
+        session.client_action = None
+        session.runner._origin.return_value = "https://qa.example.test"
+        session.runner.environment.return_value = {"GRANTS_EMAIL": "dev@example.test"}
+        session.runner.list_selectable_clients.return_value = {"outcome": "passed", "client_candidates": [
+            {"name": "River Valley", "can_delete": True, "can_rename": True},
+            {"name": "Hilltop", "can_delete": True, "can_rename": True},
+        ]}
+        values = {"name": "River Valley", "organization": "River Org", "address": "123 Main Street",
+                  "city": "Madison", "state": "WI", "zip": "53701", "description": "Existing details"}
+        session.runner.client_edit_details.return_value = {"outcome": "passed", "client_details": values}
+        session.chat.get_result.return_value = {"outcome": "passed"}
+        action = handler._client_request(session, "/run client.edit.name")["client_action"]
+        self.assertFalse(action["multiple"])
+        self.assertEqual([option["name"] for option in action["clients"]], ["Hilltop", "River Valley"])
+        wrong = handler._client_request(session, "Choose clients", action_token=action["token"],
+                                        client_names=["Hilltop", "River Valley"])
+        session.runner.client_edit_details.assert_not_called()
+        edit = handler._client_request(session, "Choose clients", action_token=wrong["client_action"]["token"],
+                                       client_names=["River Valley"])["client_edit_form"]
+        self.assertEqual(edit["values"], values)
+        session.runner.client_edit_details.assert_called_once_with("River Valley", session.browser_id)
+        session.runner.update_client.assert_not_called()
+        submitted = values | {"form_id": edit["token"], "city": "Milwaukee", "description": ""}
+        self.assertTrue(handler._submit_client_edit(session, submitted)["client_edit_closed"])
+        session.runner.update_client.assert_called_once_with("River Valley", submitted, values, session.browser_id)
+        with self.assertRaisesRegex(ValueError, "Open Edit a client again"):
+            handler._submit_client_edit(session, submitted)
+
+    def test_project_edit_selects_one_project_belonging_to_the_chosen_client(self):
+        handler = object.__new__(Handler)
+        session = MagicMock()
+        session.client_action = None
+        session.runner._origin.return_value = "https://qa.example.test"
+        session.runner.environment.return_value = {"GRANTS_EMAIL": "dev@example.test"}
+        session.runner.list_selectable_clients.return_value = {"outcome": "passed", "client_candidates": [
+            {"name": "River Valley", "can_delete": True, "can_rename": True},
+            {"name": "Hilltop", "can_delete": True, "can_rename": True},
+        ]}
+        session.runner.list_projects.return_value = {"outcome": "passed", "project_candidates": [
+            {"name": "River Grant", "can_edit": True}, {"name": "Trail Grant", "can_edit": True},
+        ]}
+        details = {"values": {"name": "River Grant", "description": "Existing description"},
+                   "first_year": 2020, "last_year": 2035, "statuses": [{"value": "41", "label": "Applied"}]}
+        session.runner.project_edit_details.return_value = {"outcome": "passed", "project_edit_details": details}
+        session.chat.get_result.return_value = {"outcome": "passed"}
+        clients = handler._client_request(session, "Edit project details")["client_action"]
+        projects = handler._client_request(session, "Choose clients", action_token=clients["token"],
+                                           client_names=["River Valley"])["client_action"]
+        self.assertEqual([item["name"] for item in projects["projects"]], ["River Grant", "Trail Grant"])
+        session.runner.list_projects.assert_called_once_with("River Valley", session.browser_id)
+        rejected = handler._client_request(session, "Choose project", action_token=projects["token"],
+                                           project_names=["Different Client Grant"])
+        session.runner.project_edit_details.assert_not_called()
+        form = handler._client_request(session, "Choose project", action_token=rejected["client_action"]["token"],
+                                       project_names=["River Grant"])["project_edit_form"]
+        self.assertEqual(form["values"], details["values"])
+        session.runner.update_project.assert_not_called()
+        session.runner.project_edit_details.assert_called_once_with("River Valley", "River Grant", session.browser_id)
+        submitted = {"form_id": form["token"], "name": "Updated River Grant"}
+        self.assertTrue(handler._submit_project_edit(session, submitted)["project_edit_closed"])
+        session.runner.update_project.assert_called_once_with("River Valley", "River Grant", submitted, details,
+                                                             session.browser_id)
+
+    def test_kept_client_shortcut_uses_normal_delete_confirmation(self):
+        handler = object.__new__(Handler)
+        session = MagicMock()
+        session.client_action = None
+        session.runner._origin.return_value = "https://qa.example.test"
+        session.runner.environment.return_value = {"GRANTS_EMAIL": "dev@example.test"}
+        session.runner.list_selectable_clients.return_value = {"outcome": "passed", "client_candidates": [
+            {"name": "QA Client 4827", "can_delete": True, "can_rename": True, "project_count": 2},
+        ]}
+        for command in ("/delete-kept QA Client 4827", "Delete QA Client 4827"):
+            with self.subTest(command=command):
+                prompt = handler._client_request(session, command)
+                self.assertIn("QA Client 4827 · 2 projects", prompt["reply"])
+                self.assertEqual(session.client_action["phase"], "confirm")
+        session.runner.delete_selected_clients.assert_not_called()
+        session.runner.delete_kept_client.assert_not_called()
+
+    def test_parallel_matching_sign_ins_share_only_the_account_authentication(self):
+        with tempfile.TemporaryDirectory() as temp:
+            origin = "https://qa.example.test"
+            email = "shared@example.test"
+            env = {"GRANTS_URL": origin, "GRANTS_EMAIL": email, "GRANTS_PASSWORD": "fixture-password"}
+            app = WebApp(Catalog(), Runner(Catalog(), env, Path(temp)))
+            first, _ = app.browser_session(None)
+            second, _ = app.browser_session(None)
+            wrong, _ = app.browser_session(None)
+            first.use_personal(email, "fixture-password")
+            wrong.use_personal(email, "wrong-password")
+            started = Event()
+            release = Event()
+
+            def authenticate(runner, suite, *args):
+                self.assertEqual(suite["id"], "auth.setup")
+                if runner.environment()["GRANTS_PASSWORD"] != "fixture-password":
+                    return {"outcome": "failed", "stage": "assertion", "detail": "Sign-in rejected."}
+                started.set()
+                self.assertTrue(release.wait(2))
+                auth = runner.saved_auth_path()
+                auth.parent.mkdir(parents=True, exist_ok=True)
+                auth.write_text('{"cookies":[],"origins":[]}')
+                identity = hashlib.sha256(f"{origin}\n{email}".encode()).hexdigest()
+                auth.with_suffix(".owner").write_text(runner._auth_identity(identity, auth))
+                return {"outcome": "passed", "stage": "complete", "detail": "Signed in."}
+
+            with patch.object(Runner, "_execute", autospec=True, side_effect=authenticate) as execute:
+                with ThreadPoolExecutor(max_workers=2) as pool:
+                    first_result = pool.submit(first.sign_in)
+                    self.assertTrue(started.wait(2))
+                    second_result = pool.submit(second.sign_in)
+                    release.set()
+                    self.assertIn("Passed", first_result.result(timeout=2))
+                    self.assertIn("Reused", second_result.result(timeout=2))
+                self.assertEqual(execute.call_count, 1)
+                self.assertIn("Sign-in rejected", wrong.sign_in())
+            self.assertEqual(first.runner.saved_auth_path(), second.runner.saved_auth_path())
+            self.assertFalse(wrong.runner.has_saved_auth())
+            self.assertTrue(app.state(first)["runs"])
+            self.assertEqual(app.state(second)["runs"], [])
+
+    def test_profile_checks_reuse_the_current_grants_account(self):
+        with tempfile.TemporaryDirectory() as temp:
+            origin = "https://qa.example.test"
+            catalog = Catalog()
+            default = Runner(catalog, {"GRANTS_URL": origin, "GRANTS_EMAIL": "shared@example.test",
+                                       "GRANTS_PASSWORD": "shared-password"}, Path(temp))
+            browser, _ = WebApp(catalog, default).browser_session(None)
+
+            def save_session(runner, email):
+                auth = runner.saved_auth_path()
+                auth.parent.mkdir(parents=True, exist_ok=True)
+                auth.write_text(json.dumps({"account": email}))
+                identity = hashlib.sha256(f"{origin}\n{email}".encode()).hexdigest()
+                auth.with_suffix(".owner").write_text(runner._auth_identity(identity, auth))
+                return auth
+
+            shared_auth = save_session(default, "shared@example.test")
+            process = MagicMock()
+            process.wait.return_value = 0
+            snapshots = []
+            def launch_snapshot(command, **kwargs):
+                snapshot = next(arg.split("=", 1)[1] for arg in command if arg.startswith("-Dqa.auth.file="))
+                snapshots.append(Path(snapshot).read_bytes())
+                return process
+            with patch("qa_agent.runner.stage_checkout"), \
+                    patch("qa_agent.runner.subprocess.Popen", side_effect=launch_snapshot) as launch, \
+                    patch("qa_agent.runner.read_report", return_value={"outcome": "passed", "detail": "Saved."}):
+                self.assertIn("Passed · Update profile", browser.turn("Update profile"))
+                self.assertEqual(snapshots[-1], shared_auth.read_bytes())
+
+                launch.reset_mock()
+                browser.use_personal("developer@example.test", "personal-password")
+                self.assertIn("No saved login", browser.turn("Update profile"))
+                launch.assert_not_called()
+                personal_auth = save_session(browser.runner, "developer@example.test")
+                self.assertIn("Passed · Update profile", browser.turn("Update profile"))
+                self.assertNotEqual(shared_auth, personal_auth)
+                self.assertEqual(snapshots[-1], personal_auth.read_bytes())
+                self.assertNotIn("GRANTS_EMAIL", launch.call_args.kwargs["env"])
+                self.assertNotIn("GRANTS_PASSWORD", launch.call_args.kwargs["env"])
+            browser.expire_auth()
+            with self.assertRaisesRegex(ValueError, "Switch account"):
+                browser.turn("Update profile")
+
     def test_signed_browser_history_survives_restart_without_falling_back(self):
         with tempfile.TemporaryDirectory() as temp:
             catalog = Catalog()
@@ -321,7 +713,11 @@ class PublicWebTests(unittest.TestCase):
             ledger = first.retained_storage / identity
             ledger.mkdir(parents=True)
             (ledger / ("a" * 32 + ".kept")).touch()
-            self.assertEqual(first.kept_clients(), ["QA Demo Client aaaaaaaaaaaa"])
+            (ledger / ("b" * 32 + ".kept")).write_text("QA Client 4827")
+            self.assertEqual(first.kept_clients(), ["QA Demo Client aaaaaaaaaaaa", "QA Client 4827"])
+            with patch.object(first, "_run") as run:
+                first.delete_kept_client("qa client 4827")
+                self.assertEqual(run.call_args.kwargs["sample_target"], "QA Client 4827")
             with self.assertRaisesRegex(ValueError, "outside"):
                 first.delete_kept_client("an unrelated client")
             second = Runner(catalog, {"GRANTS_URL": origin, "GRANTS_EMAIL": "second@example.test"}, Path(temp))
@@ -381,7 +777,8 @@ class PublicWebTests(unittest.TestCase):
             folder = first.runner.storage
             first.use_default()
             self.assertFalse(folder.exists())
-            self.assertIs(first.runner, default)
+            self.assertEqual(first.runner.auth_storage, default.auth_storage)
+            self.assertNotEqual(first.runner.storage, second.runner.storage)
 
     def test_public_origin_requires_owner_only_credentials(self):
         env = {"QA_WEB_PUBLIC_ORIGIN": "https://grants.example.test"}
