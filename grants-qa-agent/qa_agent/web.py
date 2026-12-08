@@ -16,24 +16,25 @@ import time
 from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import urlsplit, parse_qs
 from weakref import WeakValueDictionary, finalize
 
 from .catalog import (CLIENT_CREATE_ID, CLIENT_DELETE_FORM_ID, CLIENT_EDIT_ID, CLIENT_FORM_ID, LEGACY_CLIENT_CREATION_IDS,
-                      PROJECT_EDIT_ID, PROJECT_RENAME_CHECK_ID, Catalog)
+                      PROJECT_EDIT_ID, PROJECT_DELETE_ID, PROJECT_RENAME_CHECK_ID, SIGN_OUT_ID, Catalog)
 from .chat import Chat, client_creation_approach, kept_delete_request, named_delete_request, project_creation_request
 from .model_client import ModelClient, ProviderError
 from .runner import (CLIENT_EDIT_FORM, CREATE_PROJECT, LIST_CLIENTS, NAMED_CLIENT_ACTIONS, PROJECT_EDIT_FORM,
                      PROJECT_FORM, PROJECT_LIST, Runner)
 
 STATIC = Path(__file__).with_name("static")
+DEFAULT_RUNNER_ENV_FILE = Path(__file__).resolve().parents[1] / "target/qa-share/runner.env"
 ASSETS = {
     "/": ("index.html", "text/html; charset=utf-8"),
     "/app.css": ("app.css", "text/css; charset=utf-8"),
     "/app.js": ("app.js", "text/javascript; charset=utf-8"),
 }
 RUN_FIELDS = (
-    "run_id", "suite_id", "selector", "outcome", "detail", "stage",
+    "run_id", "suite_id", "title", "selector", "outcome", "detail", "stage",
     "elapsed_seconds", "counts", "cleanup", "rerun_of", "sample_client", "sample_state", "full_page_proof", "client_name", "steps",
     "validation_messages", "client_deletions", "project_name",
 )
@@ -45,7 +46,7 @@ ARTIFACT_NAMES = {
 MODEL_API_PATH = "/v1/chat/completions"
 SESSION_COOKIE = "grants_qa_session"
 SESSION_IDLE_SECONDS = 8 * 60 * 60
-REAUTHENTICATE = "Sign in again using Switch account at the top of Grants QA."
+REAUTHENTICATE = "Select your agent account again using Switch account at the top of Grants QA."
 CLIENT_CREATE_LABELS = {
     "client name": "name", "recipient organization": "organization", "street address": "address",
     "city": "city", "state": "state", "zip": "zip", "zip code": "zip", "zipcode": "zip",
@@ -71,6 +72,9 @@ _PROJECT_EDIT_REQUEST = re.compile(
     r"(?:(?:please|can you|could you|test|check|verify)\s+)*"
     r"(?:(?:edit|update|rename)\s+(?:(?:a|an|the)\s+)?project(?:\s+details)?|project edit)[?.!]*$",
     re.IGNORECASE,
+)
+_PROJECT_DELETE_REQUEST = re.compile(
+    r"(?:(?:please|can you|could you)\s+)?(?:delete|remove)\s+(?:(?:a|the)\s+)?project[?.!]*$", re.IGNORECASE,
 )
 
 
@@ -107,12 +111,18 @@ class BrowserSession:
         self.browser_dir = app.runner.storage / "browsers" / browser_id
         self.personal_preference = self.browser_dir / "personal"
         self.personal_auth = None
+        self.account_type = ""
+        self.signing_in = False
+        self.application_status = ""
         self.turn_lock = threading.Lock()
         self.client_override = None
         self.runner = self.configured_runner()
         self.chat = Chat(app.catalog, self.runner, app.model, include_evidence=False, browser_id=browser_id)
         self.client_choice = None
         self.client_action = None
+        self.recovery = None
+        self.recovery_requested = False
+        self.recovery_request_only = False
         self.last_seen = time.monotonic()
 
     def configured_runner(self):
@@ -128,14 +138,19 @@ class BrowserSession:
     def require_selected_account(self):
         if self.needs_personal_login:
             raise ValueError(REAUTHENTICATE)
+        if not self.account_type:
+            raise ValueError("Choose the configured account or your own account using Sign in before running checks.")
 
-    def use_personal(self, email, password):
+    def use_personal(self, email, password, grants_url=None):
         env = self.default_runner.environment()
+        if grants_url:
+            env["GRANTS_URL"] = grants_url
         env["GRANTS_URL"] = self.default_runner._origin(env)
         env.update(GRANTS_EMAIL=email, GRANTS_PASSWORD=password)
         auth = self.app.personal_session(env)
-        self.use_default()
+        self.sign_out()
         self.personal_auth = auth
+        self.account_type = "personal"
         identity = hashlib.sha256(f'{env["GRANTS_URL"]}\n{email.casefold()}'.encode()).hexdigest()
         self.browser_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
         self.personal_preference.touch(mode=0o600)
@@ -145,9 +160,20 @@ class BrowserSession:
         self.chat.runner = self.runner
 
     def expire_auth(self):
+        self.runner.end_report_session()
+        self.recovery_requested = False
+        self.recovery_request_only = False
+        if getattr(self, "recovery", None):
+            if self.recovery.phase == "done":
+                from .recovery import apply_password_result
+                apply_password_result(self, self.recovery)
+            self.recovery.close()
+            self.recovery = None
         self.personal_auth = None
+        self.account_type = ""
+        self.application_status = ""
 
-    def use_default(self):
+    def sign_out(self):
         self.chat.env = None
         self.chat.last_runs = []
         self.chat.private_run_ids.clear()
@@ -157,6 +183,10 @@ class BrowserSession:
         self.personal_preference.unlink(missing_ok=True)
         self.runner = self.configured_runner()
         self.chat.runner = self.runner
+
+    def use_default(self):
+        self.sign_out()
+        self.account_type = "configured"
 
     def use_client(self, client):
         self.client_override = client or None
@@ -168,11 +198,38 @@ class BrowserSession:
             return self.sign_in(refresh=True)
         self.chat.env = self.runner.environment()
         try:
-            return self.chat.turn(text)
+            previous_runs = set(self.chat.last_runs)
+            reply = self.chat.turn(text)
+            for run_id in self.chat.last_runs:
+                if run_id not in previous_runs:
+                    result = self.chat.get_result(run_id)
+                    if result["suite_id"] == SIGN_OUT_ID and result["outcome"] == "passed":
+                        self.application_status = "signed_out"
+                        with self.runner.auth_lock:
+                            auth = self.runner.saved_auth_path()
+                            auth.unlink(missing_ok=True)
+                            auth.with_suffix('.owner').unlink(missing_ok=True)
+                        account_auth = self.personal_auth or self.app.configured_auth
+                        account_auth.verified_key = None
+                        break
+            return reply
         finally:
             self.chat.env = None
 
-    def sign_in(self, refresh=False):
+    def complete_sign_in(self):
+        """Accept an agent account only after Grants verifies its credentials."""
+        self.signing_in = True
+        try:
+            self.sign_in(refresh=True, require_success=True)
+            return "Logged in to the agent and Grants application successfully."
+        except Exception:
+            self.sign_out()
+            raise
+        finally:
+            self.signing_in = False
+
+    def sign_in(self, refresh=False, require_success=False):
+        self.require_selected_account()
         auth = self.personal_auth or self.app.configured_auth
         settings = self.runner.environment()
         key = self.app.credential_key(settings)
@@ -180,8 +237,14 @@ class BrowserSession:
             if not refresh and auth.verified_key == key and self.runner.has_saved_auth(settings):
                 return "Passed · Grants account sign-in\nReused the active Grants session for this account."
             run_id = self.runner.refresh_auth()
-            if self.runner.get_run_result(run_id)["outcome"] == "passed":
+            result = self.runner.get_run_result(run_id)
+            if result["outcome"] == "passed":
                 auth.verified_key = key
+                self.application_status = "signed_in"
+            else:
+                auth.verified_key = None
+                if require_success:
+                    raise ValueError(result["detail"])
             return self.chat.command(f"/result {run_id}")
 
 
@@ -218,8 +281,11 @@ class WebApp:
 
     def personal_session(self, settings):
         key = self.credential_key(settings)
-        configured = self.credential_key(self.runner.environment())
-        if hmac.compare_digest(key, configured):
+        try:
+            configured = self.credential_key(self.runner.environment())
+        except ValueError:
+            configured = None
+        if configured is not None and hmac.compare_digest(key, configured):
             return self.configured_auth
         with self.auth_registry_lock:
             auth = self.personal_auth.get(key)
@@ -285,25 +351,42 @@ class WebApp:
             env = runner.environment()
             runner._origin(env)
             qa_configured = True
-            saved_auth = not session.needs_personal_login and runner.has_saved_auth(env)
+            saved_auth = bool(session.account_type) and not session.needs_personal_login and runner.has_saved_auth(env)
+            agent_logged_in = (bool(session.account_type) and not session.signing_in and not session.needs_personal_login and
+                               bool(env.get("GRANTS_EMAIL", "").strip() and env.get("GRANTS_PASSWORD", "")))
+            saved_auth = saved_auth and agent_logged_in
         except ValueError:
             env = {}
             saved_auth = False
             qa_configured = False
+            agent_logged_in = False
         try:
-            kept = runner.kept_clients() if saved_auth else []
+            default_env = session.default_runner.environment()
+            session.default_runner._origin(default_env)
+            configured_account = all(default_env.get(key, "").strip()
+                                     for key in ("GRANTS_EMAIL", "GRANTS_PASSWORD"))
+        except ValueError:
+            configured_account = False
+        try:
+            kept = runner.kept_clients() if agent_logged_in else []
         except (OSError, ValueError):
             kept = []
         return {
             "provider": provider, "model_configured": configured,
             "qa_configured": qa_configured, "saved_auth": saved_auth,
+            "configured_account": configured_account,
+            "agent_logged_in": agent_logged_in,
+            "application_status": session.application_status if agent_logged_in else "",
+            "account_type": session.account_type if agent_logged_in else "",
+            "account_role": {"configured": "Configured account", "personal": "My account"}.get(
+                session.account_type, "") if agent_logged_in else "",
             "personal_account": session.personal_auth is not None or session.needs_personal_login,
-            "account_email": "" if session.needs_personal_login else env.get("GRANTS_EMAIL", "").strip(),
+            "account_email": env.get("GRANTS_EMAIL", "").strip() if agent_logged_in else "",
             "client_configured": bool(env.get("GRANTS_TEST_CLIENT", "").strip()),
             "custom_client": bool(session.client_override),
             "kept_clients": kept,
             "suites": self.catalog.list_checks(),
-            "runs": [] if session.needs_personal_login else
+            "runs": [] if not agent_logged_in else
                     self.recent_runs(runner, session.chat.private_run_ids, session.browser_id),
         }
 
@@ -374,6 +457,11 @@ def make_server(port, app=None, env=None):
     env = os.environ if env is None else env
     access = WebAccess(env)
     if app is None:
+        # Use the documented local account file unless an explicit file was selected.
+        # Copy the launch environment; credentials are loaded only by Runner.
+        env = dict(env)
+        if not env.get("QA_RUNNER_ENV_FILE") and DEFAULT_RUNNER_ENV_FILE.is_file():
+            env["QA_RUNNER_ENV_FILE"] = str(DEFAULT_RUNNER_ENV_FILE)
         catalog = Catalog()
         storage = env.get("QA_WEB_RUN_DIR")
         runner = Runner(catalog, env, storage=Path(storage).expanduser().resolve() if storage else None)
@@ -451,6 +539,19 @@ class Handler(BaseHTTPRequestHandler):
             self._headers(200, kind, len(payload))
             self.wfile.write(payload)
             return
+        if path == "/api/recovery":
+            from .recovery import snapshot
+            session = self._session()
+            with session.turn_lock:
+                if not session.account_type:
+                    return self._json(200, {"recovery": {"phase": "inactive", "email": "",
+                                                        "message": "Choose an agent account first."}})
+                return self._json(200, {"recovery": snapshot(session)})
+        if path == "/api/progress":
+            from .progress import snapshot
+            session=self._session()
+            operation=parse_qs(urlsplit(self.path).query).get('operation',[''])[0]
+            return self._json(200,snapshot(session,operation))
         if path == "/api/state":
             return self._json(200, self.server.app.state(self._session()))
         match = re.fullmatch(r"/api/proof/([0-9a-f]{32})", path)
@@ -494,13 +595,13 @@ class Handler(BaseHTTPRequestHandler):
         if not self._authorized():
             return
         if self.path not in {"/api/chat", "/api/session", "/api/client-create", "/api/client-edit",
-                             "/api/project-create", "/api/project-edit"}:
+                             "/api/project-create", "/api/project-edit", "/api/report-action", "/api/recovery"}:
             return self._json(404, {"error": "That resource is unavailable."})
         if self.headers.get_content_type() != "application/json":
             return self._json(415, {"error": "Send a JSON chat message."})
         try:
             size = int(self.headers.get("Content-Length", "0"))
-            if not 0 < size <= 12_000:
+            if not 0 < size <= (400_000 if self.path == "/api/report-action" else 12_000):
                 raise ValueError
             payload = json.loads(self.rfile.read(size))
             if not isinstance(payload, dict):
@@ -513,6 +614,8 @@ class Handler(BaseHTTPRequestHandler):
         if not session.turn_lock.acquire(blocking=False):
             return self._json(409, {"error": "This browser already has a request in progress."})
         runner = session.runner
+        from .progress import begin
+        progress=begin(session,self.headers.get("X-Grants-Progress"))
         runner.visible_client_cancel = origin.startswith("http://")
         try:
             reply = self._handle_turn(session, payload)
@@ -524,16 +627,31 @@ class Handler(BaseHTTPRequestHandler):
                          "client_action_resolved": True}
             state = app.state(session)
         except ValueError as error:
-            return self._json(400, {"error": str(error)})
+            return self._json(400, {"error": str(error)} |
+                              ({"state": app.state(session)} if self.path == "/api/session" else {}))
         except Exception:
             logging.exception("Local QA chat failed")
-            return self._json(500, {"error": "The local agent encountered an error. Check the server terminal."})
+            return self._json(500, {"error": "The local agent encountered an error. Check the server terminal."} |
+                              ({"state": app.state(session)} if self.path == "/api/session" else {}))
         finally:
             runner.visible_client_cancel = False
+            runner.progress_context = None
+            if progress is not None:
+                progress.done = True
             session.turn_lock.release()
         self._json(200, {"state": state} | (reply if isinstance(reply, dict) else {"reply": reply}))
 
     def _handle_turn(self, session, payload):
+        if self.path != "/api/session" or payload.get("mode") not in {"default", "personal", "signout"}:
+            session.require_selected_account()
+        if self.path != "/api/session":
+            session.application_status = ""
+        if self.path == "/api/recovery":
+            from .recovery import handle_recovery
+            return {"reply": "Password recovery", "recovery": handle_recovery(session, payload)}
+        if self.path == "/api/report-action":
+            from .report_flow import submit_report_form
+            return submit_report_form(self, session, payload)
         if self.path == "/api/client-create":
             return self._submit_client_form(session, payload)
         if self.path == "/api/client-edit":
@@ -547,12 +665,28 @@ class Handler(BaseHTTPRequestHandler):
             if not isinstance(message, str) or not 0 < len(message.strip()) <= 2_000:
                 raise ValueError("Enter a message of up to 2,000 characters.")
             message = message.strip()
+            from .recovery import begin_password_change, begin_recovery, is_password_change_request, is_recovery_request
+            if is_password_change_request(message):
+                return begin_password_change(session)
+            if is_recovery_request(message):
+                return begin_recovery(session)
+            from .report_flow import request_report
+            report_reply = request_report(self, session, payload | {"message": message})
+            if report_reply is not None:
+                return report_reply
             reply = self._client_request(session, message, payload.get("client_choice"), payload.get("client_action"),
                                          payload.get("client_names"), payload.get("project_names"))
             return reply if reply is not None else session.turn(message)
+        if payload.get("mode") == "signout":
+            session.sign_out()
+            return "Signed out of the agent. Choose an account to run checks again."
         if payload.get("mode") == "default":
+            settings = session.default_runner.environment()
+            if not all(settings.get(key, "").strip() for key in ("GRANTS_EMAIL", "GRANTS_PASSWORD")):
+                raise ValueError("The configured account has no GRANTS_EMAIL and GRANTS_PASSWORD. "
+                                 "Set them in local runner settings or select your account.")
             session.use_default()
-            return session.sign_in()
+            return session.complete_sign_in()
         if payload.get("mode") == "client":
             client = payload.get("client")
             if (not isinstance(client, str) or len(client) > 200 or
@@ -564,12 +698,26 @@ class Handler(BaseHTTPRequestHandler):
         if payload.get("mode") == "personal":
             email = payload.get("email")
             password = payload.get("password")
+            grants_url = payload.get("url", "")
             if not (isinstance(email, str) and 0 < len(email.strip()) <= 254 and
                     isinstance(password, str) and 0 < len(password) <= 1024 and
-                    not any(character in email + password for character in "\x00\r\n")):
+                    not any(character in email + password for character in "\x00\r\n") and
+                    isinstance(grants_url, str) and len(grants_url) <= 2048 and
+                    not any(character in grants_url for character in "\x00\r\n")):
                 raise ValueError("Enter your Grants email and password.")
-            session.use_personal(email.strip(), password)
-            return session.sign_in()
+            if not re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+", email.strip()):
+                raise ValueError("Enter a valid Grants email address.")
+            if not password.strip():
+                raise ValueError("Enter your Grants password.")
+            if not grants_url.strip():
+                try:
+                    session.default_runner._origin()
+                except ValueError as error:
+                    if "Set GRANTS_URL" in str(error):
+                        raise ValueError("Enter your Grants QA URL, such as https://qa.example.test.") from None
+                    raise
+            session.use_personal(email.strip(), password, grants_url.strip() or None)
+            return session.complete_sign_in()
         raise ValueError("Choose the configured QA account or your own account.")
 
     def _client_request(self, session, message, choice_token=None, action_token=None, client_names=None, project_names=None):
@@ -654,7 +802,11 @@ class Handler(BaseHTTPRequestHandler):
         wants_project_edit = ((len(command) == 2 and command[0] == "/run"
                                and command[1] in {PROJECT_EDIT_ID, PROJECT_RENAME_CHECK_ID})
                               or (not token and _PROJECT_EDIT_REQUEST.fullmatch(message)))
-        wants_picker = wants_delete or wants_edit or wants_project or wants_project_edit
+        wants_project_delete = command == ["/run", PROJECT_DELETE_ID] or (not token and _PROJECT_DELETE_REQUEST.fullmatch(message))
+        if wants_project_delete:
+            deletion = kept_delete = edit = None
+            wants_delete = wants_edit = False
+        wants_picker = wants_delete or wants_edit or wants_project or wants_project_edit or wants_project_delete
         confirmation = re.fullmatch(r"confirm delete\s+(.+)", message, re.IGNORECASE)
         if not wants_picker:
             if not action:
@@ -668,7 +820,7 @@ class Handler(BaseHTTPRequestHandler):
         account = self._selected_account(session, session.runner.environment())
         answer = message.strip()
         if wants_picker:
-            match = deletion or kept_delete or edit
+            match = kept_delete or deletion or edit
             answer = message.partition(" ")[2].strip() if kept_command else ""
             if match:
                 answer = (match[1] or "").strip().strip("\"'")
@@ -677,8 +829,8 @@ class Handler(BaseHTTPRequestHandler):
             result = session.runner.list_selectable_clients(session.browser_id)
             if result["outcome"] != "passed" or "client_candidates" not in result:
                 return {"reply": result["detail"], "client_action_resolved": True}
-            if wants_project or wants_project_edit:
-                kind = "project-edit" if wants_project_edit else "project"
+            if wants_project or wants_project_edit or wants_project_delete:
+                kind = "project-delete" if wants_project_delete else "project-edit" if wants_project_edit else "project"
             else:
                 kind = "delete" if wants_delete else "edit"
             action = {"kind": kind, "phase": "select", "account": account,
@@ -688,10 +840,11 @@ class Handler(BaseHTTPRequestHandler):
             raise ValueError("Start the client action again for the selected Grants account.")
         elif answer.lower() in {"cancel", "cancel deletion", "cancel edit", "cancel rename"}:
             session.client_action = None
-            canceled = {"project": "Project creation canceled.", "project-edit": "Project edit canceled."}.get(
+            canceled = {"project": "Project creation canceled.", "project-edit": "Project edit canceled.",
+                        "project-delete": "Project deletion canceled."}.get(
                 action["kind"], "Client action canceled.")
             return {"reply": canceled, "client_action_resolved": True,
-                    "project_canceled": action["kind"] in {"project", "project-edit"},
+                    "project_canceled": action["kind"] in {"project", "project-edit", "project-delete"},
                     "client_edit_closed": action["kind"] == "edit"}
 
         if action["phase"] == "project-details":
@@ -701,7 +854,17 @@ class Handler(BaseHTTPRequestHandler):
         if action["phase"] == "project-edit-form":
             return {"reply": "Update the project details in the form above and choose Save changes."}
         if action["phase"] == "project-select":
+            if action["kind"] == "project-delete":
+                return self._choose_project_to_delete(session, action, project_names if project_names is not None else [answer])
             return self._choose_project_to_edit(session, action, project_names if project_names is not None else [answer])
+        if action["phase"] == "project-delete-confirm":
+            if answer.lower() != "confirm deletion":
+                return self._confirm_project_deletion(session, action)
+            # Consume the confirmation before executing so a double click cannot replay it.
+            session.client_action = None
+            run_id = session.runner.delete_project(action["selected"][0], action["project"], session.browser_id)
+            session.chat.last_runs = [run_id]
+            return {"reply": session.chat.command(f"/result {run_id}"), "client_action_resolved": True}
         if action["phase"] == "edit-form":
             return {"reply": "Update the client details in the form above and choose Save changes."}
 
@@ -723,13 +886,13 @@ class Handler(BaseHTTPRequestHandler):
         if (isinstance(client_names, list) and client_names and (multiple or len(client_names) == 1)
                 and all(isinstance(name, str) and name in allowed for name in client_names)):
             action["selected"] = list(dict.fromkeys(client_names))
-            if action["kind"] == "project-edit":
+            if action["kind"] in {"project-edit", "project-delete"}:
                 result = session.runner.list_projects(action["selected"][0], session.browser_id)
                 if result["outcome"] != "passed":
                     return self._show_client_picker(session, action, result["detail"])
                 if not result.get("project_candidates"):
                     return self._show_client_picker(session, action, "That client has no projects in Grants.")
-                action["projects"] = self._project_options(result["project_candidates"])
+                action["projects"] = self._project_options(result["project_candidates"], action["kind"])
                 return self._show_project_picker(session, action)
             if action["kind"] == "project":
                 result = session.runner.project_form_options(action["selected"][0], session.browser_id)
@@ -751,6 +914,7 @@ class Handler(BaseHTTPRequestHandler):
         question = {"delete": "Select one or more clients to delete.",
                     "edit": "Which client's details would you like to edit?",
                     "project-edit": "Which client has the project you want to edit?",
+                    "project-delete": "Which client has the project you want to delete?",
                     "project": "Which client should I create the project for?"}[kind]
         if all(option["reason"] for option in options):
             question = "There are no clients available for this action. Review the reasons below."
@@ -789,7 +953,7 @@ class Handler(BaseHTTPRequestHandler):
                                           "Auto-generate values", "Enter my details", "Cancel")
 
     @staticmethod
-    def _project_options(candidates):
+    def _project_options(candidates, kind="project-edit"):
         options = {}
         for project in candidates:
             name = project["name"]
@@ -798,6 +962,11 @@ class Handler(BaseHTTPRequestHandler):
                 reason = "More than one project has this name."
             elif not name.strip().isprintable() or not name.strip():
                 reason = "This project can be opened directly in Grants."
+            elif kind == "project-delete":
+                if not project.get("can_delete"):
+                    reason = "Grants does not show an enabled Delete button."
+            elif project.get("baseline_submitted"):
+                reason = "Baseline submitted — cannot edit project."
             elif not project["can_edit"]:
                 reason = "Grants does not show an Edit button."
             options[name] = {"name": name, "reason": reason}
@@ -805,13 +974,27 @@ class Handler(BaseHTTPRequestHandler):
 
     def _show_project_picker(self, session, action, previous=None):
         client = action["selected"][0]
-        question = f"Which project in {client} would you like to edit?"
+        verb = "delete" if action["kind"] == "project-delete" else "edit"
+        question = f"Which project in {client} would you like to {verb}?"
         if all(project["reason"] for project in action["projects"]):
-            question = f"Grants shows no editable projects for {client}."
+            question = f"Grants shows no projects available to {verb} for {client}."
         response = self._client_action_prompt(session, action, "project-select",
                                               f"{previous}\n\n{question}" if previous else question, "Cancel")
         response["client_action"]["projects"] = action["projects"]
         return response
+
+    def _choose_project_to_delete(self, session, action, names):
+        allowed = {option["name"] for option in action["projects"] if not option["reason"]}
+        if not (isinstance(names, list) and len(names) == 1 and isinstance(names[0], str) and names[0] in allowed):
+            return self._show_project_picker(session, action, "Choose one available project from the list.")
+        action["project"] = names[0]
+        return self._confirm_project_deletion(session, action)
+
+    def _confirm_project_deletion(self, session, action):
+        return self._client_action_prompt(session, action, "project-delete-confirm",
+            f"Delete {action['project']} from {action['selected'][0]}?\n"
+            "This permanently deletes the selected project and may affect its associated reports.",
+            "Confirm deletion", "Cancel")
 
     def _choose_project_to_edit(self, session, action, names):
         allowed = {option["name"] for option in action["projects"] if not option["reason"]}
@@ -821,6 +1004,8 @@ class Handler(BaseHTTPRequestHandler):
         project = names[0]
         result = session.runner.project_edit_details(client, project, session.browser_id)
         if result["outcome"] != "passed" or "project_edit_details" not in result:
+            if result.get("stage") == "baseline":
+                self._disable_submitted_project(action, project)
             return self._show_project_picker(session, action, result["detail"])
         action.update(project=project, project_details=result["project_edit_details"])
         response = self._client_action_prompt(session, action, "project-edit-form",
@@ -864,14 +1049,25 @@ class Handler(BaseHTTPRequestHandler):
                                                action["project_details"], session.browser_id)
         session.chat.last_runs = [run_id]
         result = session.chat.get_result(run_id)
+        if result.get("stage") == "baseline":
+            self._disable_submitted_project(action, action["project"])
+            action.pop("project_details", None)
+            return self._show_project_picker(session, action, result["detail"]) | {"project_edit_closed": True}
         closed = result["outcome"] == "passed" or result["stage"] == "conflict"
         if closed:
             session.client_action = None
         return {"reply": session.chat.command(f"/result {run_id}"), "project_edit_closed": closed}
 
+    @staticmethod
+    def _disable_submitted_project(action, name):
+        for option in action["projects"]:
+            if option["name"] == name:
+                option["reason"] = "Baseline submitted — cannot edit project."
+
     def _save_project(self, session, action, fields):
         client = action["selected"][0]
-        run_id = session.runner.create_project(client, fields, action["project_options"], session.browser_id)
+        run_id = session.runner.create_project(client, fields, action["project_options"], session.browser_id,
+                                               auto_dates=action["phase"] == "project-details")
         session.chat.last_runs = [run_id]
         result = session.chat.get_result(run_id)
         reply = session.chat.command(f"/result {run_id}")

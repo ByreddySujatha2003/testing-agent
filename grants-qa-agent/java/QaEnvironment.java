@@ -3,11 +3,17 @@ package base;
 import static com.microsoft.playwright.assertions.PlaywrightAssertions.assertThat;
 
 import com.microsoft.playwright.Page;
+import com.microsoft.playwright.BrowserContext;
+import java.nio.file.Path;
 import com.microsoft.playwright.options.AriaRole;
 import java.util.regex.Pattern;
 
 public final class QaEnvironment {
     private QaEnvironment() {}
+
+    public static String reportValue(String key, String fallback) {
+        return System.getProperty("qa.report." + key, System.getenv().getOrDefault("QA_REPORT_" + key, fallback));
+    }
 
     public static String url(String path) {
         String origin = System.getenv("GRANTS_URL");
@@ -25,16 +31,50 @@ public final class QaEnvironment {
         return value;
     }
 
-    public static void assertDashboard(Page page) {
+    public static void openLogin(Page page) {
+        page.navigate(url("/login/"));
+        try {
+            assertThat(page).hasURL(route("/login", "/?(?:[?#].*)?$"));
+            assertThat(page.locator("#email")).isVisible();
+            assertThat(page.locator("#password")).isVisible();
+            assertThat(page.locator("#email")).hasValue("");
+            assertThat(page.locator("#password")).hasValue("");
+        } catch (AssertionError error) {
+            throw new IllegalStateException("QA_LOGIN_FORM_REQUIRED", error);
+        }
+    }
+
+    public static void openForgotPassword(Page page) {
+        openLogin(page);
+        page.getByText("Forgot Password?", new Page.GetByTextOptions().setExact(true)).click();
+        try {
+            assertThat(page).hasURL(route("/forgot-password", "/?(?:[?#].*)?$"));
+            assertThat(page.locator("#email")).isVisible();
+        } catch (AssertionError error) {
+            throw new IllegalStateException("QA_FORGOT_PASSWORD_FORM_REQUIRED", error);
+        }
+    }
+
+    public static void saveAuthentication(BrowserContext context) {
+        String target = System.getProperty("qa.auth.output");
+        if (target != null) {
+            context.storageState(new BrowserContext.StorageStateOptions().setPath(Path.of(target)));
+        }
+    }
+
+    private static Pattern route(String path, String suffix) {
         StringBuilder escaped = new StringBuilder("^");
-        for (char character : url("/dashboard").toCharArray()) {
+        for (char character : url(path).toCharArray()) {
             if ("\\.^$|?*+()[]{}".indexOf(character) >= 0) {
                 escaped.append('\\');
             }
             escaped.append(character);
         }
-        Pattern dashboard = Pattern.compile(escaped + "(?:/[^?#]*)?(?:[?#].*)?$");
-        assertThat(page).hasURL(dashboard);
+        return Pattern.compile(escaped + suffix);
+    }
+
+    public static void assertDashboard(Page page) {
+        assertThat(page).hasURL(route("/dashboard", "(?:/[^?#]*)?(?:[?#].*)?$"));
         assertThat(page.getByRole(AriaRole.BUTTON, new Page.GetByRoleOptions()
                 .setName("Clients").setExact(true))).isVisible();
     }

@@ -9,8 +9,12 @@ JAVA_OVERLAY = Path(__file__).resolve().parents[1] / "java"
 SOURCE = Path("src/test/java")
 OVERLAYS = {
     "BaseTest.java": "base", "AuthenticatedBaseTest.java": "base",
-    "QaEnvironment.java": "base", "AuthSetup.java": "tests",
+    "UnauthenticatedBaseTest.java": "base",
+    "QaEnvironment.java": "base", "ReportFieldGuard.java": "base", "DatePicker.java": "base", "AuthSetup.java": "tests", "SignOutTest.java": "tests",
+    "ReportActionsTest.java": "tests", "ReportSessionTest.java": "tests", "AgentRecoveryTest.java": "tests",
+    "AgentPasswordChangeTest.java": "tests",
 }
+UNAUTHENTICATED_TESTS = frozenset({"tests.LoginTest", "tests.ForgotTest", "tests.AgentRecoveryTest"})
 TEST_EXTENSIONS = {
     "tests/ProjectTest.java": "project-rename.inc",
     "tests/ClientsTest.java": "client-create.inc",
@@ -54,8 +58,16 @@ def stage_checkout(repo, workspace):
     for file in sorted(stock.rglob("*.java")):
         name = file.relative_to(stock).as_posix()
         source = file.read_text()
+        if name in {"tests/LoginTest.java", "tests/ForgotTest.java"}:
+            source = source.replace("import base.BaseTest;", "import base.UnauthenticatedBaseTest;")
+            source = re.sub(r'\bextends\s+(?:base\.)?BaseTest\b',
+                            'extends base.UnauthenticatedBaseTest', source, count=1)
         source = re.sub(r'(navigate|hasURL)\("https?:(?://)?[^/" ]+(/[^?" ]*)"\)',
                         r'\1(base.QaEnvironment.url("\2"))', source)
+        source = re.sub(r'page\.navigate\(base\.QaEnvironment\.url\("/login/?"\)\);',
+                        'base.QaEnvironment.openLogin(page);', source)
+        source = re.sub(r'page\.navigate\(base\.QaEnvironment\.url\("/forgot-password/?"\)\);',
+                        'base.QaEnvironment.openForgotPassword(page);', source)
         if name == "tests/LoginTest.java":
             patch = (JAVA_OVERLAY / "LoginTest.java").read_text()
             method = re.search(r'public void validLogin\(\) \{.*?\n    }', patch, re.DOTALL)
@@ -95,23 +107,15 @@ def stage_checkout(repo, workspace):
                 'new Page.GetByRoleOptions().setName("Delete").setExact(true))'
                 '.and(page.locator(":not([title=\'Delete Project\'])")).click();',
             )
-            source = replace_once(
-                source,
-                'page.getByLabel("Choose the year").selectOption(yy);\n'
-                '\t    page.getByLabel("Choose the month").selectOption(mm);\n'
-                '\t    page.getByRole(AriaRole.GRIDCELL).filter(new Locator.FilterOptions()'
-                '.setHas(page.getByRole(AriaRole.BUTTON,new Page.GetByRoleOptions().setName(dd)))).click();',
-                'Locator calendar = page.locator("[role=\'dialog\'][data-state=\'open\']")\n'
-                '            .filter(new Locator.FilterOptions().setHas(page.getByLabel("Choose the year")));\n'
-                '        calendar.getByLabel("Choose the year").selectOption(yy);\n'
-                '        calendar.getByLabel("Choose the month").selectOption(mm);\n'
-                '        calendar.getByRole(AriaRole.GRIDCELL).getByRole(AriaRole.BUTTON)\n'
-                '            .filter(new Locator.FilterOptions().setHasText(Pattern.compile("^" + dd + "$"))).click();',
-            )
         if name in TEST_EXTENSIONS:
             closing_brace = source.rindex("}")
             extension = (JAVA_OVERLAY / TEST_EXTENSIONS[name]).read_text()
             source = source[:closing_brace] + extension + source[closing_brace:]
+        if name == "pages/ManageReportsPage.java":
+            source = re.sub(r'System\.getenv\(\)\.getOrDefault\("QA_REPORT_([A-Z_]+)", ([^\n]+?)\)',
+                            r'base.QaEnvironment.reportValue("\1", \2)', source)
+            source = re.sub(r'System\.getenv\("QA_REPORT_([A-Z_]+)"\)',
+                            r'base.QaEnvironment.reportValue("\1", null)', source)
         if name == "utils/ExtentManager.java":
             source = replace_once(source, '"test-output/ExtentReport.html"',
                                   'System.getProperty("qa.extent.report", "test-output/ExtentReport.html")')
@@ -126,3 +130,11 @@ def stage_checkout(repo, workspace):
         destination = workspace / SOURCE / package / name
         destination.parent.mkdir(parents=True, exist_ok=True)
         destination.write_text((JAVA_OVERLAY / name).read_text())
+
+    for test_class in UNAUTHENTICATED_TESTS:
+        file = workspace / SOURCE / (test_class.replace(".", "/") + ".java")
+        source = file.read_text()
+        class_name = test_class.rsplit(".", 1)[1]
+        if (not re.search(rf'\bclass\s+{class_name}\s+extends\s+(?:base\.)?UnauthenticatedBaseTest\b', source)
+                or re.search(r'@(?:org\.testng\.annotations\.)?Before\w+\b', source)):
+            raise ValueError("Sign-in and Forgot Password tests must use UnauthenticatedBaseTest without authentication setup hooks.")

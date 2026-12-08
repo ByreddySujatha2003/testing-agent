@@ -23,7 +23,14 @@ public class BaseTest {
 
     public static BrowserType.LaunchOptions browserOptions() {
         boolean watchCancel = Boolean.getBoolean("qa.client.cancel.visible");
-        return new BrowserType.LaunchOptions().setHeadless(!watchCancel).setSlowMo(watchCancel ? 350 : 0);
+        boolean watchWorkflow = Boolean.getBoolean("qa.workflow.visible");
+        boolean visible = watchCancel || watchWorkflow;
+        BrowserType.LaunchOptions options = new BrowserType.LaunchOptions()
+                .setHeadless(!visible).setSlowMo(visible ? 350 : 0);
+        if (watchWorkflow) {
+            options.setChannel("chrome");
+        }
+        return options;
     }
 
     @BeforeMethod
@@ -39,7 +46,9 @@ public class BaseTest {
         report = ExtentManager.getInstance().createTest(method.getName());
         playwright = Playwright.create();
         browser = playwright.chromium().launch(browserOptions());
-        context = browser.newContext();
+        Browser.NewContextOptions contextOptions = new Browser.NewContextOptions();
+        if (Boolean.getBoolean("qa.report.session")) contextOptions.setTimezoneId("UTC");
+        context = browser.newContext(contextOptions);
         page = context.newPage();
         recordStep("Opened the browser.");
     }

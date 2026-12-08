@@ -13,8 +13,8 @@ from qa_agent.catalog import Catalog
 from qa_agent.chat import Chat, client_creation_approach, project_creation_request
 from qa_agent.model_client import ModelClient, ProviderError
 from qa_agent.results import read_report
-from qa_agent.runner import Runner
-from qa_agent.web import Handler, WebAccess, WebApp
+from qa_agent.runner import AUTH_SUITE, LIST_CLIENTS, Runner
+from qa_agent.web import Handler, WebAccess, WebApp, make_server
 from qa_agent.workspace import stage_checkout
 
 
@@ -45,7 +45,7 @@ class CatalogTests(unittest.TestCase):
         checks = catalog.list_checks()
         opener = next(suite for suite in checks if suite["id"] == "auth.login.forgot")
         self.assertEqual(opener["area"], "Sign-in")
-        self.assertFalse(any(suite["area"] == "Forgot Password" for suite in checks))
+        self.assertEqual([suite["id"] for suite in checks if suite["area"] == "Forgot Password"], ["recovery.reset.full"])
         self.assertEqual(catalog.require("recovery.email.required")["method"], "withoutEmail")
 
 
@@ -76,7 +76,7 @@ class ModelTests(unittest.TestCase):
     def test_local_gemma_default_and_plain_http_boundary(self):
         transport = FakeTransport(model_reply("ok"))
         ModelClient({}, transport).complete("prompt")
-        self.assertEqual(transport.requests[0].full_url, "http://127.0.0.1:8080/v1/chat/completions")
+        self.assertEqual(transport.requests[0].full_url, "http://127.0.0.1:8090/v1/chat/completions")
         self.assertFalse(transport.requests[0].has_header("Authorization"))
         with self.assertRaises(ProviderError):
             ModelClient({"GEMMA_CHAT_URL": "http://remote.test/v1/chat/completions"}, FakeTransport()).complete("prompt")
@@ -123,6 +123,34 @@ class FakeRunner:
 
 
 class ChatTests(unittest.TestCase):
+    def test_theme_paraphrases_use_one_action_and_one_result_format(self):
+        runner = FakeRunner()
+        chat = Chat(Catalog(), runner, model=None, include_evidence=False)
+        answers = [chat.turn(request) for request in ("Switch theme", "try again changing theme", "Can you change the theme again?")]
+        self.assertEqual(runner.calls, [("dashboard.theme.toggle", None)] * 3)
+        self.assertEqual(len(set(answers)), 1)
+
+    def test_sign_in_catalog_labels_run_without_model_or_extra_action_verb(self):
+        catalog = Catalog()
+        runner = FakeRunner()
+        chat = Chat(catalog, runner, model=None)
+        checks = [suite for suite in catalog.list_suites() if suite["id"].startswith("auth.login.")]
+        for suite in checks:
+            with self.subTest(suite=suite["id"]):
+                chat.turn(suite["title"])
+                self.assertEqual(runner.calls[-1], (suite["id"], None))
+        self.assertEqual(len(runner.calls), len(checks))
+
+    def test_catalog_label_matching_does_not_run_negated_or_combined_requests(self):
+        runner = FakeRunner()
+        model = MagicMock()
+        model.complete.return_value = '{"action":"clarify","suite_ids":[],"unmatched":[]}'
+        chat = Chat(Catalog(), runner, model)
+        chat.turn("Do not sign in with both fields blank")
+        chat.turn("Sign in with both fields blank and delete a client")
+        self.assertEqual(runner.calls, [])
+        self.assertEqual(model.complete.call_count, 2)
+
     def test_open_profile_requests_run_the_editor_check_without_the_model(self):
         runner = FakeRunner()
         chat = Chat(Catalog(), runner, model=None)
@@ -133,7 +161,7 @@ class ChatTests(unittest.TestCase):
     def test_profile_update_requests_run_the_automated_check(self):
         runner = FakeRunner()
         chat = Chat(Catalog(), runner, model=None)
-        for request in ("Update profile", "Test profile phone update", "Can you test update profile details?",
+        for request in ("Update profile", "Update last name", "Can you test update profile details?",
                         "Run the profile update suite"):
             chat.turn(request)
         self.assertEqual(runner.calls, [("profile.phone.update", None)] * 4)
@@ -229,6 +257,23 @@ class ChatTests(unittest.TestCase):
 
 
 class RunnerTests(unittest.TestCase):
+    def test_full_workflow_requires_existing_client_and_project_before_execution(self):
+        with tempfile.TemporaryDirectory() as temp:
+            runner=Runner(Catalog(),{},Path(temp))
+            with patch("qa_agent.runner.subprocess.Popen") as launch:
+                with self.assertRaisesRegex(ValueError,"client and project"):
+                    runner.run_suite("report.flow.full")
+                launch.assert_not_called()
+
+    def test_known_grants_url_typo_uses_documented_origin(self):
+        runner = Runner(Catalog(), {})
+        self.assertEqual(runner._origin({"GRANTS_URL": "https://testgarts.aiplanet.ai/"}),
+                         "https://testgrants.aiplanet.ai")
+        self.assertEqual(runner._origin({"GRANTS_URL": "https://custom.example.test"}),
+                         "https://custom.example.test")
+        self.assertEqual(runner._origin({"GRANTS_URL": "https://testgarts.aiplanet.ai.example.test"}),
+                         "https://testgarts.aiplanet.ai.example.test")
+
     def test_manual_client_fields_require_presence_and_preserve_text(self):
         fields = {"name": "Fixture Client", "organization": "Community 17?", "address": "Unit 2 / East",
                   "city": "Custom City 77", "state": "Region 9 - North", "zip": "A7-B 22"}
@@ -247,7 +292,26 @@ class RunnerTests(unittest.TestCase):
             self.assertTrue(first[field].strip())
             self.assertNotEqual(first[field], second[field])
         self.assertEqual((second["city"], second["state"], second["zip"]), ("Boston", "MA", "02108"))
-        self.assertEqual(first["name"], "QA Client 1001")
+        self.assertEqual(first["name"], "Client 101")
+        self.assertRegex(second["name"], r"^Client [0-9]{3}$")
+
+    def test_cleanup_sample_uses_the_same_short_client_name_in_java_and_the_result(self):
+        with tempfile.TemporaryDirectory() as temp:
+            runner = Runner(Catalog(), {'GRANTS_EMAIL': 'qa@example.test', 'GRANTS_PASSWORD': 'fixture-password'}, Path(temp))
+            process = MagicMock()
+            process.wait.return_value = 0
+            commands = []
+
+            def launch(command, **kwargs):
+                commands.append(command)
+                return process
+
+            with patch('qa_agent.runner.stage_checkout'), patch('qa_agent.runner.subprocess.Popen', side_effect=launch), \
+                    patch('qa_agent.runner.read_report', return_value={'outcome': 'passed'}):
+                result = runner.get_run_result(runner.run_suite('client.create.saved'))
+            java_name = next(arg.partition('=')[2] for arg in commands[0] if arg.startswith('-Dqa.sample.client.name='))
+            self.assertRegex(java_name, r'^Client [0-9]{3}$')
+            self.assertEqual(result['sample_client'], java_name)
 
     def test_project_fields_follow_grants_format_and_date_rules(self):
         options = {"first_year": 2000, "last_year": 2050, "statuses": [{"value": "41", "label": "Applied"}]}
@@ -262,7 +326,17 @@ class RunnerTests(unittest.TestCase):
                 Runner._validated_project_fields(valid | {key: value}, options)
         generated = Runner.generated_project_fields(options)
         self.assertEqual(Runner._validated_project_fields(generated, options), generated)
-        self.assertRegex(generated["name"], r"^QA Project [0-9]{4}$")
+        self.assertRegex(generated["name"], r"^Project [0-9]{4}$")
+
+    def test_only_generated_projects_can_adjust_dates_to_enabled_calendar_choices(self):
+        options = {"first_year": 2000, "last_year": 2050, "statuses": [{"value": "41", "label": "Applied"}]}
+        fields = Runner.generated_project_fields(options)
+        runner = Runner(Catalog(), {})
+        runner._run = MagicMock(return_value="run")
+        runner.create_project("Client", fields, options, "browser", auto_dates=True)
+        self.assertEqual(runner._run.call_args.kwargs["project_fields"]["auto_dates"], "true")
+        runner.create_project("Client", fields, options, "browser")
+        self.assertNotIn("auto_dates", runner._run.call_args.kwargs["project_fields"])
 
     def test_client_picker_requires_data_from_the_runner(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -280,7 +354,7 @@ class RunnerTests(unittest.TestCase):
             runner.update_client(baseline["name"], baseline | {"name": "QA Client 4827"}, baseline, "test-browser")
         self.assertEqual(run.call_args.kwargs["client_fields"]["name"], "QA Client 4827")
 
-    def test_sign_out_uses_and_clears_the_saved_session_for_the_selected_account(self):
+    def test_sign_out_uses_fresh_credentials_and_preserves_the_saved_session(self):
         with tempfile.TemporaryDirectory() as temp:
             env = {"GRANTS_URL": "https://qa.example.test", "GRANTS_EMAIL": "qa@example.test",
                    "GRANTS_PASSWORD": "fixture-password"}
@@ -296,48 +370,134 @@ class RunnerTests(unittest.TestCase):
             folder.mkdir()
             process = MagicMock()
             process.wait.return_value = 0
-            def launch_snapshot(command, **kwargs):
-                snapshot = next(arg.split("=", 1)[1] for arg in command if arg.startswith("-Dqa.auth.file="))
-                self.assertNotEqual(Path(snapshot), auth)
-                self.assertEqual(Path(snapshot).read_bytes(), auth.read_bytes())
+            def launch_fresh_login(command, **kwargs):
+                self.assertIn("-Dtest=tests.SignOutTest#logOut", command)
+                self.assertFalse(any(arg.startswith("-Dqa.auth.file=") for arg in command))
+                self.assertEqual(kwargs["env"]["GRANTS_EMAIL"], env["GRANTS_EMAIL"])
+                self.assertEqual(kwargs["env"]["GRANTS_PASSWORD"], env["GRANTS_PASSWORD"])
                 return process
             with patch("qa_agent.runner.stage_checkout"), \
-                    patch("qa_agent.runner.subprocess.Popen", side_effect=launch_snapshot) as launch, \
+                    patch("qa_agent.runner.subprocess.Popen", side_effect=launch_fresh_login), \
                     patch("qa_agent.runner.read_report", return_value={"outcome": "passed"}):
-                runner._execute(suite, "tests.DashboardTest#logOut", folder)
-            self.assertNotIn("GRANTS_EMAIL", launch.call_args.kwargs["env"])
-            self.assertNotIn("GRANTS_PASSWORD", launch.call_args.kwargs["env"])
-            self.assertFalse(auth.exists())
-            self.assertFalse(auth.with_suffix(".owner").exists())
+                runner._execute(suite, "tests.SignOutTest#logOut", folder)
+            self.assertEqual(auth.read_text(), '{"cookies":[],"origins":[]}')
+            self.assertEqual(auth.with_suffix(".owner").read_text(),
+                             runner._auth_identity(identity, auth))
 
-    def test_authenticated_check_rejects_a_session_for_another_account(self):
+    def test_sign_out_requires_credentials_without_a_saved_session(self):
+        with tempfile.TemporaryDirectory() as temp:
+            runner = Runner(Catalog(), {"GRANTS_URL": "https://qa.example.test"}, Path(temp))
+            folder = Path(temp) / "run"
+            folder.mkdir()
+            result = runner._execute(Catalog().require("dashboard.session.logout"),
+                                     "tests.SignOutTest#logOut", folder)
+            self.assertEqual(result["stage"], "credentials")
+            self.assertIn("GRANTS_EMAIL and GRANTS_PASSWORD", result["detail"])
+
+    def test_only_positive_sign_in_receives_agent_credentials(self):
+        with tempfile.TemporaryDirectory() as temp:
+            catalog = Catalog()
+            runner = Runner(catalog, {"GRANTS_URL": "https://qa.example.test",
+                                      "GRANTS_EMAIL": "qa@example.test",
+                                      "GRANTS_PASSWORD": "selected-password"}, Path(temp))
+            process = MagicMock()
+            process.wait.return_value = 0
+            launched = []
+
+            def launch(command, **kwargs):
+                launched.append((command, kwargs["env"]))
+                return process
+
+            with patch("qa_agent.runner.stage_checkout"), \
+                    patch("qa_agent.runner.subprocess.Popen", side_effect=launch), \
+                    patch("qa_agent.runner.read_report",
+                          return_value={"outcome": "passed", "stage": "complete", "detail": "Checked."}):
+                for suite_id in ("auth.login.valid", "auth.login.invalidemail", "auth.login.forgot"):
+                    run_id = runner.run_suite(suite_id)
+                    self.assertEqual(runner.get_run_result(run_id)["outcome"], "passed")
+
+            positive_env = launched[0][1]
+            invalid_env = launched[1][1]
+            forgot_env = launched[2][1]
+            self.assertEqual(positive_env["GRANTS_EMAIL"], "qa@example.test")
+            self.assertEqual(positive_env["GRANTS_PASSWORD"], "selected-password")
+            self.assertNotIn("GRANTS_EMAIL", invalid_env)
+            self.assertNotIn("GRANTS_PASSWORD", invalid_env)
+            self.assertNotIn("GRANTS_EMAIL", forgot_env)
+            self.assertNotIn("GRANTS_PASSWORD", forgot_env)
+
+    def test_requested_client_action_uses_selected_credentials_without_prior_application_login(self):
+        with tempfile.TemporaryDirectory() as temp:
+            folder = Path(temp) / "run"
+            folder.mkdir()
+            env = {"GRANTS_EMAIL": "selected@example.test", "GRANTS_PASSWORD": "selected-password"}
+            runner = Runner(Catalog(), env, Path(temp))
+            self.assertFalse(runner.has_saved_auth())
+            process = MagicMock()
+            process.wait.return_value = 0
+
+            def launch(command, **kwargs):
+                self.assertEqual(kwargs["env"]["GRANTS_EMAIL"], "selected@example.test")
+                self.assertEqual(kwargs["env"]["GRANTS_PASSWORD"], "selected-password")
+                self.assertFalse(any(arg.startswith("-Dqa.auth.file=") for arg in command))
+                output = next(arg.partition("=")[2] for arg in command if arg.startswith("-Dqa.auth.output="))
+                Path(output).write_text('{"cookies":[],"origins":[]}')
+                return process
+
+            with patch("qa_agent.runner.stage_checkout"), patch("qa_agent.runner.subprocess.Popen", side_effect=launch), \
+                    patch("qa_agent.runner.read_report", return_value={"outcome": "passed"}):
+                result = runner._execute(LIST_CLIENTS, "tests.ClientsTest#listSelectableClients", folder)
+            self.assertEqual(result["outcome"], "passed")
+            self.assertTrue(runner.has_saved_auth())
+
+    def test_authenticated_check_uses_selected_credentials_not_saved_session(self):
         with tempfile.TemporaryDirectory() as temp:
             origin = "https://qa.example.test"
-            runner = Runner(Catalog(), {"GRANTS_URL": origin, "GRANTS_EMAIL": "new@example.test"}, Path(temp))
+            email = "new@example.test"
+            password = "selected-password"
+            runner = Runner(Catalog(), {"GRANTS_URL": origin, "GRANTS_EMAIL": email,
+                                        "GRANTS_PASSWORD": password}, Path(temp))
             auth = runner.saved_auth_path()
-            auth.parent.mkdir()
-            auth.write_text('{"cookies":[],"origins":[]}')
+            auth.parent.mkdir(parents=True)
+            auth.write_text('{"cookies":[{"name":"old"}],"origins":[]}')
             old_identity = hashlib.sha256(f"{origin}\nprevious@example.test".encode()).hexdigest()
             auth.with_suffix(".owner").write_text(runner._auth_identity(old_identity, auth))
-            with patch("qa_agent.runner.stage_checkout") as stage:
-                result = runner.get_run_result(runner.run_suite("profile.edit.cancel"))
-            stage.assert_not_called()
-            self.assertEqual(result["stage"], "authentication")
-            self.assertIn("selected Grants account", result["detail"])
+            process = MagicMock()
+            process.wait.return_value = 0
+            launched = []
+
+            def launch(command, **kwargs):
+                launched.append((command, kwargs["env"]))
+                return process
+
+            with patch("qa_agent.runner.stage_checkout"), \
+                    patch("qa_agent.runner.subprocess.Popen", side_effect=launch), \
+                    patch("qa_agent.runner.read_report",
+                          return_value={"outcome": "passed", "stage": "complete", "detail": "Verified."}):
+                run_id = runner.run_suite("profile.edit.cancel")
+
+            result = runner.get_run_result(run_id)
+            self.assertEqual(result["outcome"], "passed")
+            command, env = launched[0]
+            self.assertFalse(any(arg.startswith("-Dqa.auth.file=") for arg in command))
+            self.assertEqual(env["GRANTS_EMAIL"], email)
+            self.assertEqual(env["GRANTS_PASSWORD"], password)
+            self.assertIn('"old"', auth.read_text())
 
     def test_runner_uses_bundled_java_project_by_default(self):
         project = Path(__file__).resolve().parents[2] / "Grants-Automation-agent"
         self.assertEqual(Runner(Catalog(), {}).repo, project)
         self.assertTrue((project / "pom.xml").is_file())
 
-    def test_open_profile_requires_the_selected_grants_session(self):
+    def test_open_profile_requires_selected_agent_credentials(self):
         with tempfile.TemporaryDirectory() as temp:
             catalog = Catalog()
             runner = Runner(catalog, {"GRANTS_URL": "https://qa.example.test"}, Path(temp))
             with patch("qa_agent.runner.stage_checkout") as stage:
                 result = runner.get_run_result(runner.run_suite("profile.details.edit"))
             stage.assert_not_called()
-            self.assertIn("Switch account", result["detail"])
+            self.assertEqual(result["stage"], "credentials")
+            self.assertIn("GRANTS_EMAIL and GRANTS_PASSWORD", result["detail"])
 
     def test_staged_browser_launch_uses_client_cancel_flag(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -345,11 +505,55 @@ class RunnerTests(unittest.TestCase):
             stage_checkout(Runner(Catalog(), {}).repo, workspace)
             source = (workspace / "src/test/java/base/BaseTest.java").read_text()
             self.assertIn('Boolean.getBoolean("qa.client.cancel.visible")', source)
-            self.assertIn(".setHeadless(!watchCancel)", source)
+            self.assertIn(".setHeadless(!visible)", source)
             self.assertNotIn(".setHeadless(false)", source)
+
+    def test_staged_authenticated_base_signs_in_with_selected_credentials(self):
+        with tempfile.TemporaryDirectory() as temp:
+            workspace = Path(temp)
+            stage_checkout(Runner(Catalog(), {}).repo, workspace)
+            source = (workspace / "src/test/java/base/AuthenticatedBaseTest.java").read_text()
+            self.assertIn('new LoginPage(page).login(', source)
+            self.assertIn('QaEnvironment.credential("GRANTS_EMAIL")', source)
+            self.assertIn('QaEnvironment.credential("GRANTS_PASSWORD")', source)
+            self.assertNotIn("qa.auth.file", source)
 
 
 class ReportTests(unittest.TestCase):
+    def test_failed_application_sign_in_never_reports_the_success_assertion(self):
+        self.path.write_text(
+            '<testng-results><suite><test><class name="tests.AuthSetup">'
+            '<test-method name="saveLoginState" status="FAIL">'
+            '<exception class="java.lang.AssertionError"><message>Still on login.</message></exception>'
+            '</test-method></class></test></suite></testng-results>'
+        )
+        result = read_report(self.path, AUTH_SUITE, 1)
+        self.assertEqual(result["outcome"], "failed")
+        self.assertIn("did not complete", result["detail"])
+        self.assertNotIn("reached the authenticated dashboard", result["detail"])
+
+    def test_unexpected_dashboard_is_reported_as_wrong_authentication_entry_page(self):
+        methods = ('<test-method name="rejectsMalformedUei" status="FAIL">'
+                   '<exception class="java.lang.IllegalStateException">'
+                   '<message>QA_LOGIN_FORM_REQUIRED</message></exception></test-method>')
+        result = self.report(methods * 2, exit_code=1)
+        self.assertEqual(result["stage"], "authentication")
+        self.assertIn("empty login form", result["detail"])
+
+    def test_dns_failure_explains_configuration_without_leaking_report_text(self):
+        failed = ('<test-method name="rejectsMalformedUei" status="FAIL">'
+                  '<exception class="com.microsoft.playwright.PlaywrightException">'
+                  '<message>net::ERR_NAME_NOT_RESOLVED private-account-value</message>'
+                  '</exception></test-method>')
+        result = self.report(failed * 2, exit_code=1)
+        self.assertEqual(result["outcome"], "blocked")
+        self.assertEqual(result["stage"], "connection")
+        self.assertIn("testgrants.aiplanet.ai", result["detail"])
+        self.assertNotIn("private-account-value", str(result))
+        config = failed.replace('name="rejectsMalformedUei"',
+                                'name="loadAuthenticatedState" is-config="true"')
+        self.assertEqual(self.report(config, exit_code=1)["stage"], "connection")
+
     def test_sample_name_requires_confirmed_client_cleanup(self):
         storage = Path(self.temp.name) / "storage"
         runner = Runner(Catalog(), {}, storage)
@@ -418,6 +622,182 @@ class ReportTests(unittest.TestCase):
 
 
 class PublicWebTests(unittest.TestCase):
+    def test_new_browser_requires_account_selection_even_with_configured_saved_login(self):
+        with tempfile.TemporaryDirectory() as temp:
+            catalog = Catalog()
+            env = {"GRANTS_EMAIL": "qa@example.test", "GRANTS_PASSWORD": "fixture-password"}
+            app = WebApp(catalog, Runner(catalog, env, Path(temp)))
+            session, _ = app.browser_session(None)
+            with patch.object(session.runner, "has_saved_auth", return_value=True):
+                state = app.state(session)
+            self.assertTrue(state["configured_account"])
+            self.assertFalse(state["agent_logged_in"])
+            self.assertFalse(state["saved_auth"])
+            self.assertEqual(state["account_email"], "")
+            self.assertEqual(state["account_role"], "")
+            self.assertEqual(state["account_type"], "")
+            self.assertEqual(state["runs"], [])
+            handler = object.__new__(Handler)
+            with patch.object(session.runner, "run_suite") as run:
+                for path, payload in (("/api/chat", {"message": "/run auth.login.valid"}),
+                                      ("/api/chat", {"message": "Forgot password"}),
+                                      ("/api/client-create", {}), ("/api/report-action", {})):
+                    handler.path = path
+                    with self.subTest(path=path, payload=payload), self.assertRaisesRegex(ValueError, "Choose the configured"):
+                        handler._handle_turn(session, payload)
+                run.assert_not_called()
+
+    def test_account_switch_and_sign_out_update_identity_and_clear_personal_credentials(self):
+        with tempfile.TemporaryDirectory() as temp:
+            catalog = Catalog()
+            env = {"GRANTS_EMAIL": "qa@example.test", "GRANTS_PASSWORD": "fixture-password"}
+            app = WebApp(catalog, Runner(catalog, env, Path(temp)))
+            session, _ = app.browser_session(None)
+            session.sign_in = MagicMock(return_value="Signed in.")
+            handler = object.__new__(Handler)
+            handler.path = "/api/session"
+            handler._handle_turn(session, {"mode": "personal", "email": "personal@example.test", "password": "personal-secret"})
+            state = app.state(session)
+            self.assertEqual(state["account_role"], "My account")
+            self.assertEqual(state["account_email"], "personal@example.test")
+            handler._handle_turn(session, {"mode": "default"})
+            state = app.state(session)
+            self.assertEqual(state["account_role"], "Configured account")
+            self.assertEqual(state["account_email"], "qa@example.test")
+            self.assertFalse(state["personal_account"])
+            self.assertNotIn("personal-secret", session.runner.environment().values())
+            handler._handle_turn(session, {"mode": "personal", "email": "personal@example.test", "password": "personal-secret"})
+            handler._handle_turn(session, {"mode": "signout"})
+            state = app.state(session)
+            self.assertFalse(state["agent_logged_in"])
+            self.assertEqual(state["account_email"], "")
+            self.assertEqual(state["account_role"], "")
+            self.assertFalse(state["saved_auth"])
+            self.assertFalse(session.personal_preference.exists())
+            self.assertNotIn("personal-secret", session.runner.environment().values())
+            with self.assertRaisesRegex(ValueError, "Choose the configured"):
+                session.turn("/run auth.login.valid")
+
+    def test_grants_sign_out_keeps_agent_selected_and_records_only_successful_application_logout(self):
+        for outcome in ("passed", "failed"):
+            with self.subTest(outcome=outcome), tempfile.TemporaryDirectory() as temp:
+                catalog = Catalog()
+                app = WebApp(catalog, Runner(catalog, {}, Path(temp)))
+                session, _ = app.browser_session(None)
+                session.use_personal("personal@example.test", "fixture-password")
+                session.chat.turn = MagicMock(side_effect=lambda text: session.chat.last_runs.append("a" * 32) or "Sign-out result")
+                session.chat.get_result = MagicMock(return_value={"suite_id": "dashboard.session.logout", "outcome": outcome})
+                self.assertEqual(session.turn("Sign out"), "Sign-out result")
+                self.assertTrue(app.state(session)["agent_logged_in"])
+                self.assertEqual(app.state(session)["account_email"], "personal@example.test")
+                self.assertEqual(app.state(session)["application_status"], "signed_out" if outcome == "passed" else "")
+                session.sign_out()
+
+    def test_missing_configured_credentials_do_not_select_an_account(self):
+        with tempfile.TemporaryDirectory() as temp:
+            catalog = Catalog()
+            app = WebApp(catalog, Runner(catalog, {}, Path(temp)))
+            session, _ = app.browser_session(None)
+            session.sign_in = MagicMock()
+            handler = object.__new__(Handler)
+            handler.path = "/api/session"
+            with self.assertRaisesRegex(ValueError, "no GRANTS_EMAIL"):
+                handler._handle_turn(session, {"mode": "default"})
+            session.sign_in.assert_not_called()
+            self.assertEqual(session.account_type, "")
+
+    def test_web_loads_local_runner_account_without_exposing_credentials_to_model(self):
+        with tempfile.TemporaryDirectory() as temp:
+            folder = Path(temp)
+            settings = folder / "runner.env"
+            settings.write_text("GRANTS_URL=https://qa.example.test\n"
+                                "GRANTS_EMAIL=qa@example.test\nGRANTS_PASSWORD=fixture-password\n")
+            settings.chmod(0o600)
+            launch = {"QA_WEB_RUN_DIR": str(folder / "runs")}
+            with patch("qa_agent.web.DEFAULT_RUNNER_ENV_FILE", settings), \
+                    patch("qa_agent.web.ThreadingHTTPServer", return_value=MagicMock()):
+                server = make_server(8765, env=launch)
+            self.assertEqual(server.app.runner.environment()["GRANTS_EMAIL"], "qa@example.test")
+            self.assertEqual(server.app.runner.environment()["GRANTS_PASSWORD"], "fixture-password")
+            self.assertNotIn("QA_RUNNER_ENV_FILE", launch)
+            self.assertNotIn("GRANTS_PASSWORD", server.app.model.env)
+
+            explicit = folder / "explicit.env"
+            explicit.write_text("GRANTS_EMAIL=selected@example.test\nGRANTS_PASSWORD=selected-password\n")
+            explicit.chmod(0o600)
+            with patch("qa_agent.web.DEFAULT_RUNNER_ENV_FILE", settings), \
+                    patch("qa_agent.web.ThreadingHTTPServer", return_value=MagicMock()):
+                server = make_server(8765, env=launch | {"QA_RUNNER_ENV_FILE": str(explicit)})
+            self.assertEqual(server.app.runner.environment()["GRANTS_EMAIL"], "selected@example.test")
+
+    def test_personal_account_selection_validates_grants_and_can_override_default_url(self):
+        with tempfile.TemporaryDirectory() as temp:
+            catalog = Catalog()
+            app = WebApp(catalog, Runner(catalog, {}, Path(temp)))
+            session, _ = app.browser_session(None)
+            session.sign_in = MagicMock(return_value="Signed in.")
+            handler = object.__new__(Handler)
+            handler.path = "/api/session"
+
+            reply = handler._handle_turn(session, {
+                "mode": "personal",
+                "url": "https://qa.example.test",
+                "email": "qa@example.test",
+                "password": "fixture-password",
+            })
+
+            self.assertIn("Logged in to the agent and Grants application", reply)
+            session.sign_in.assert_called_once_with(refresh=True, require_success=True)
+            self.assertEqual(session.chat.last_runs, [])
+            self.assertEqual(session.runner.environment()["GRANTS_URL"], "https://qa.example.test")
+            self.assertEqual(session.runner.environment()["GRANTS_EMAIL"], "qa@example.test")
+            self.assertEqual(session.default_runner.environment()["GRANTS_URL"], "https://testgrants.aiplanet.ai")
+            with patch.object(app.model, "_request", side_effect=ProviderError("offline")):
+                state = app.state(session)
+            self.assertTrue(state["agent_logged_in"])
+            self.assertFalse(state["saved_auth"])
+            self.assertEqual(state["account_type"], "personal")
+            self.assertEqual(state["account_role"], "My account")
+
+    def test_configured_account_selection_validates_grants(self):
+        with tempfile.TemporaryDirectory() as temp:
+            catalog = Catalog()
+            env = {"GRANTS_URL": "https://qa.example.test", "GRANTS_EMAIL": "qa@example.test",
+                   "GRANTS_PASSWORD": "fixture-password"}
+            app = WebApp(catalog, Runner(catalog, env, Path(temp)))
+            session, _ = app.browser_session(None)
+            session.sign_in = MagicMock(return_value="Passed · Grants account sign-in")
+            handler = object.__new__(Handler)
+            handler.path = "/api/session"
+
+            reply = handler._handle_turn(session, {"mode": "default"})
+
+            self.assertIn("Logged in to the agent and Grants application", reply)
+            session.sign_in.assert_called_once_with(refresh=True, require_success=True)
+            self.assertEqual(session.chat.last_runs, [])
+            with patch.object(app.model, "_request", side_effect=ProviderError("offline")):
+                state = app.state(session)
+            self.assertTrue(state["agent_logged_in"])
+            self.assertFalse(state["saved_auth"])
+            self.assertEqual(state["account_type"], "configured")
+            self.assertEqual(state["account_role"], "Configured account")
+
+    def test_personal_sign_in_rejects_a_non_origin_url(self):
+        with tempfile.TemporaryDirectory() as temp:
+            catalog = Catalog()
+            app = WebApp(catalog, Runner(catalog, {}, Path(temp)))
+            session, _ = app.browser_session(None)
+            handler = object.__new__(Handler)
+            handler.path = "/api/session"
+
+            with self.assertRaisesRegex(ValueError, "Set GRANTS_URL"):
+                handler._handle_turn(session, {
+                    "mode": "personal",
+                    "url": "https://qa.example.test/profile",
+                    "email": "qa@example.test",
+                    "password": "fixture-password",
+                })
+
     def test_client_form_survives_restart_and_submits_only_once_for_its_browser_and_account(self):
         handler = object.__new__(Handler)
         catalog = Catalog()
@@ -427,6 +807,7 @@ class PublicWebTests(unittest.TestCase):
             original = WebApp(catalog, Runner(catalog, env, storage))
             original.persist_browser_key()
             session, cookie = original.browser_session(None)
+            session.use_default()
             choice = handler._client_request(session, "Create a client")
             self.assertEqual(choice["reply"], "How would you like to fill the client details?")
             self.assertNotIn("client_form", choice)
@@ -436,6 +817,9 @@ class PublicWebTests(unittest.TestCase):
             restarted = WebApp(catalog, Runner(catalog, env, storage))
             restarted.persist_browser_key()
             resumed, _ = restarted.browser_session(cookie)
+            with self.assertRaisesRegex(ValueError, "Choose the configured"):
+                handler._submit_client_form(resumed, payload)
+            resumed.use_default()
             resumed.runner.create_named_client = MagicMock(return_value="a" * 32)
             resumed.chat.get_result = MagicMock(return_value={"outcome": "passed"})
             resumed.chat.command = MagicMock(return_value="Passed · Create a client")
@@ -443,6 +827,7 @@ class PublicWebTests(unittest.TestCase):
             self.assertTrue(handler._submit_client_form(resumed, payload)["client_created"])
             resumed.runner.create_named_client.assert_called_once_with(payload, resumed.browser_id)
             another_browser, _ = restarted.browser_session(None)
+            another_browser.use_default()
             with self.assertRaisesRegex(ValueError, "different account"):
                 handler._submit_client_form(another_browser, payload)
             resumed.runner.base_env = env | {"GRANTS_EMAIL": "another@example.test"}
@@ -593,6 +978,27 @@ class PublicWebTests(unittest.TestCase):
         session.runner.delete_selected_clients.assert_not_called()
         session.runner.delete_kept_client.assert_not_called()
 
+    def test_short_generated_client_names_work_with_the_kept_client_registry_and_delete_prompt(self):
+        with tempfile.TemporaryDirectory() as temp:
+            catalog = Catalog()
+            runner = Runner(catalog, {}, Path(temp))
+            ledger = runner.retained_storage / 'selected-account'
+            ledger.mkdir(parents=True)
+            (ledger / ('a' * 32 + '.kept')).write_text('Client 482')
+            self.assertEqual(list(runner._kept_receipts(ledger))[0][1], 'Client 482')
+        handler = object.__new__(Handler)
+        session = MagicMock()
+        session.client_action = None
+        session.runner._origin.return_value = 'https://qa.example.test'
+        session.runner.environment.return_value = {'GRANTS_EMAIL': 'dev@example.test'}
+        session.runner.list_selectable_clients.return_value = {'outcome': 'passed', 'client_candidates': [
+            {'name': 'Client 482', 'can_delete': True, 'can_rename': True, 'project_count': 0},
+        ]}
+        prompt = handler._client_request(session, 'Delete Client 482')
+        self.assertIn('Client 482', prompt['reply'])
+        self.assertEqual(session.client_action['phase'], 'confirm')
+        session.runner.delete_selected_clients.assert_not_called()
+
     def test_parallel_matching_sign_ins_share_only_the_account_authentication(self):
         with tempfile.TemporaryDirectory() as temp:
             origin = "https://qa.example.test"
@@ -603,6 +1009,7 @@ class PublicWebTests(unittest.TestCase):
             second, _ = app.browser_session(None)
             wrong, _ = app.browser_session(None)
             first.use_personal(email, "fixture-password")
+            second.use_default()
             wrong.use_personal(email, "wrong-password")
             started = Event()
             release = Event()
@@ -635,49 +1042,34 @@ class PublicWebTests(unittest.TestCase):
             self.assertTrue(app.state(first)["runs"])
             self.assertEqual(app.state(second)["runs"], [])
 
-    def test_profile_checks_reuse_the_current_grants_account(self):
+    def test_profile_checks_authenticate_with_selected_agent_credentials(self):
         with tempfile.TemporaryDirectory() as temp:
             origin = "https://qa.example.test"
             catalog = Catalog()
-            default = Runner(catalog, {"GRANTS_URL": origin, "GRANTS_EMAIL": "shared@example.test",
-                                       "GRANTS_PASSWORD": "shared-password"}, Path(temp))
-            browser, _ = WebApp(catalog, default).browser_session(None)
-
-            def save_session(runner, email):
-                auth = runner.saved_auth_path()
-                auth.parent.mkdir(parents=True, exist_ok=True)
-                auth.write_text(json.dumps({"account": email}))
-                identity = hashlib.sha256(f"{origin}\n{email}".encode()).hexdigest()
-                auth.with_suffix(".owner").write_text(runner._auth_identity(identity, auth))
-                return auth
-
-            shared_auth = save_session(default, "shared@example.test")
+            email = "selected@example.test"
+            password = "selected-password"
+            runner = Runner(catalog, {"GRANTS_URL": origin, "GRANTS_EMAIL": email,
+                                      "GRANTS_PASSWORD": password}, Path(temp))
             process = MagicMock()
             process.wait.return_value = 0
-            snapshots = []
-            def launch_snapshot(command, **kwargs):
-                snapshot = next(arg.split("=", 1)[1] for arg in command if arg.startswith("-Dqa.auth.file="))
-                snapshots.append(Path(snapshot).read_bytes())
-                return process
-            with patch("qa_agent.runner.stage_checkout"), \
-                    patch("qa_agent.runner.subprocess.Popen", side_effect=launch_snapshot) as launch, \
-                    patch("qa_agent.runner.read_report", return_value={"outcome": "passed", "detail": "Saved."}):
-                self.assertIn("Passed · Update profile", browser.turn("Update profile"))
-                self.assertEqual(snapshots[-1], shared_auth.read_bytes())
+            launched = []
 
-                launch.reset_mock()
-                browser.use_personal("developer@example.test", "personal-password")
-                self.assertIn("No saved login", browser.turn("Update profile"))
-                launch.assert_not_called()
-                personal_auth = save_session(browser.runner, "developer@example.test")
-                self.assertIn("Passed · Update profile", browser.turn("Update profile"))
-                self.assertNotEqual(shared_auth, personal_auth)
-                self.assertEqual(snapshots[-1], personal_auth.read_bytes())
-                self.assertNotIn("GRANTS_EMAIL", launch.call_args.kwargs["env"])
-                self.assertNotIn("GRANTS_PASSWORD", launch.call_args.kwargs["env"])
-            browser.expire_auth()
-            with self.assertRaisesRegex(ValueError, "Switch account"):
-                browser.turn("Update profile")
+            def launch(command, **kwargs):
+                launched.append((command, kwargs["env"]))
+                return process
+
+            with patch("qa_agent.runner.stage_checkout"), \
+                    patch("qa_agent.runner.subprocess.Popen", side_effect=launch), \
+                    patch("qa_agent.runner.read_report",
+                          return_value={"outcome": "passed", "stage": "complete", "detail": "Saved."}):
+                run_id = runner.run_suite("profile.phone.update")
+
+            result = runner.get_run_result(run_id)
+            self.assertEqual(result["outcome"], "passed")
+            command, env = launched[0]
+            self.assertFalse(any(arg.startswith("-Dqa.auth.file=") for arg in command))
+            self.assertEqual(env["GRANTS_EMAIL"], email)
+            self.assertEqual(env["GRANTS_PASSWORD"], password)
 
     def test_signed_browser_history_survives_restart_without_falling_back(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -694,7 +1086,7 @@ class PublicWebTests(unittest.TestCase):
             self.assertIsNone(replacement)
             self.assertEqual(second.browser_id, first.browser_id)
             self.assertTrue(second.needs_personal_login)
-            with self.assertRaisesRegex(ValueError, "Sign in again"):
+            with self.assertRaisesRegex(ValueError, "Select your agent account again"):
                 second.turn("/run client.list.opens")
             second.use_default()
             self.assertFalse(second.needs_personal_login)
@@ -769,7 +1161,10 @@ class PublicWebTests(unittest.TestCase):
                 personal_state = app.state(first)
                 configured_state = app.state(second)
             self.assertEqual(personal_state["account_email"], "personal@example.test")
-            self.assertEqual(configured_state["account_email"], "default@example.test")
+            self.assertEqual(configured_state["account_email"], "")
+            self.assertFalse(configured_state["agent_logged_in"])
+            second.use_default()
+            self.assertEqual(app.state(second)["account_role"], "Configured account")
             self.assertIs(app.browser_session(token)[0], first)
             self.assertEqual(first.runner.environment()["GRANTS_EMAIL"], "personal@example.test")
             self.assertEqual(second.runner.environment()["GRANTS_EMAIL"], "default@example.test")

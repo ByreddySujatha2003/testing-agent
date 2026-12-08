@@ -61,10 +61,10 @@ public class ForgotPage {
 		return page.getByText("OTP must be 6 digits").isVisible();
 	}
 	public void newPassswordField(String password) {
-		page.getByRole(AriaRole.TEXTBOX, new Page.GetByRoleOptions().setName("New Password *")).fill(password);		
+		page.getByLabel(java.util.regex.Pattern.compile("^New Password")).fill(password);
 	}
 	public void confirmPassswordField(String password) {
-		page.getByRole(AriaRole.TEXTBOX, new Page.GetByRoleOptions().setName("Confirm Password *")).fill(password);		
+		page.getByLabel(java.util.regex.Pattern.compile("^Confirm (?:New )?Password")).fill(password);
 	} 
 	public void resetPasswordButton() {
 		page.getByRole(AriaRole.BUTTON, new Page.GetByRoleOptions().setName("Reset Password")).click();

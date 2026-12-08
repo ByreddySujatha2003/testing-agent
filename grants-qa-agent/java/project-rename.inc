@@ -64,7 +64,10 @@
             rows => rows.map(row => {
                 const cell = row.cells[0];
                 const name = cell?.querySelector("[title]")?.getAttribute("title") || cell?.getAttribute("title");
-                return { name, can_edit: !!row.querySelector("button[title='Edit Project']:enabled") };
+                const baselineSubmitted = !!row.querySelector("button[title='Cannot edit project - baseline has been submitted']");
+                return { name, baseline_submitted: baselineSubmitted,
+                    can_edit: !baselineSubmitted && !!row.querySelector("button[title='Edit Project']:enabled"),
+                    can_delete: !!row.querySelector("button[title='Delete Project']:enabled:not([aria-disabled='true'])") };
             }).filter(project => project.name)
             """);
         writeRunData(projects);
@@ -81,6 +84,53 @@
         writeRunData(details);
         project.cancelButton();
         assertThat(page.locator("#projectName")).isHidden();
+    }
+
+    @Test
+    public void deleteSelectedProject() {
+        String client = System.getenv("QA_PROJECT_CLIENT");
+        String name = System.getenv("QA_PROJECT_NAME");
+        if (!"true".equals(System.getenv("QA_PROJECT_DELETE_CONFIRMED"))
+                || client == null || client.isBlank() || name == null || name.isBlank()) {
+            throw new IllegalStateException("QA_PROJECT_SELECTION_REQUIRED");
+        }
+        openProjectForClient(client);
+        waitForProjectList();
+        Locator rows = projectRows(name);
+        if (rows.count() == 0) throw new IllegalStateException("QA_PROJECT_NOT_FOUND");
+        if (rows.count() != 1) throw new IllegalStateException("QA_PROJECT_AMBIGUOUS");
+        Locator delete = rows.locator("button[title='Delete Project']");
+        if (delete.count() != 1 || !delete.isVisible() || !delete.isEnabled())
+            throw new IllegalStateException("QA_PROJECT_DELETE_UNAVAILABLE");
+        @SuppressWarnings("unchecked")
+        java.util.List<String> others = (java.util.List<String>) page.locator("tbody tr").evaluateAll("""
+            rows => rows.map(row => row.cells[0]?.querySelector('[title]')?.getAttribute('title')
+                || row.cells[0]?.getAttribute('title')).filter(Boolean)
+            """);
+        delete.click();
+        Locator confirm = page.getByRole(AriaRole.BUTTON,
+                new Page.GetByRoleOptions().setName("Delete").setExact(true))
+                .and(page.locator(":not([title='Delete Project'])"));
+        assertThat(confirm).isVisible();
+        assertThat(confirm).isEnabled();
+        confirm.click();
+        assertThat(rows).hasCount(0, new com.microsoft.playwright.assertions.LocatorAssertions.HasCountOptions().setTimeout(15000));
+        recordStep("Deleted the confirmed project in Grants.");
+        openProjectForClient(client);
+        waitForProjectList();
+        assertThat(projectRows(name)).hasCount(0);
+        for (String other : others) {
+            if (!other.equals(name)) assertThat(projectRows(other).first()).isVisible();
+        }
+        recordStep("Reopened the selected client's Projects page and verified the project stayed deleted.");
+        captureProjectRow(name, client, "project-deleted.jpg");
+    }
+
+    private void waitForProjectList() {
+        page.waitForLoadState(com.microsoft.playwright.options.LoadState.NETWORKIDLE,
+                new Page.WaitForLoadStateOptions().setTimeout(20000));
+        Locator empty = page.getByText("No Projects V2 found for this client.", new Page.GetByTextOptions().setExact(true));
+        assertThat(page.locator("tbody tr").first().or(empty).first()).isVisible();
     }
 
     @Test
@@ -135,12 +185,18 @@
         }
         project.createProjectButton();
         fillProjectText(project);
-        project.selectStartDate();
-        pickProjectDate(System.getenv("QA_PROJECT_START"));
-        project.selectEndDate();
-        pickProjectDate(System.getenv("QA_PROJECT_END"));
-        project.selectAwardReceivedDate();
-        pickProjectDate(System.getenv("QA_PROJECT_AWARD_RECEIVED"));
+        if ("true".equals(System.getenv("QA_PROJECT_AUTO_DATES"))) {
+            project.selectProjectDates(java.time.LocalDate.parse(System.getenv("QA_PROJECT_START")),
+                    java.time.LocalDate.parse(System.getenv("QA_PROJECT_END")),
+                    java.time.LocalDate.parse(System.getenv("QA_PROJECT_AWARD_RECEIVED")));
+        } else {
+            project.selectStartDate();
+            pickProjectDate(System.getenv("QA_PROJECT_START"));
+            project.selectEndDate();
+            pickProjectDate(System.getenv("QA_PROJECT_END"));
+            project.selectAwardReceivedDate();
+            pickProjectDate(System.getenv("QA_PROJECT_AWARD_RECEIVED"));
+        }
         String clearance = System.getenv("QA_PROJECT_CLEARANCE");
         Locator form = projectForm();
         if (!clearance.isBlank()) {
@@ -197,6 +253,9 @@
         }
         if (rows.count() != 1) {
             throw new IllegalStateException("QA_PROJECT_AMBIGUOUS");
+        }
+        if (rows.locator("button[title='Cannot edit project - baseline has been submitted']").count() > 0) {
+            throw new IllegalStateException("QA_PROJECT_BASELINE_SUBMITTED");
         }
         Locator edit = rows.locator("button[title='Edit Project']");
         if (!edit.isVisible() || !edit.isEnabled()) {
@@ -320,14 +379,8 @@
 
     private void pickProjectDate(String isoDate) {
         java.time.LocalDate date = java.time.LocalDate.parse(isoDate);
-        Locator calendar = projectCalendar();
-        calendar.getByLabel("Choose the Year").selectOption(new com.microsoft.playwright.options.SelectOption()
-                .setValue(Integer.toString(date.getYear())));
-        calendar.getByLabel("Choose the Month").selectOption(new com.microsoft.playwright.options.SelectOption()
-                .setValue(Integer.toString(date.getMonthValue() - 1)));
-        Locator day = calendar.locator("td[data-day='" + isoDate + "']:not([data-outside]) button");
-        assertThat(day).isEnabled();
-        day.click();
+        // Explicit project inputs must stay exact and must be enabled in Grants.
+        new base.DatePicker(page).select(projectCalendar(), date, date, date);
     }
 
     @Test

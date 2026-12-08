@@ -16,74 +16,75 @@ from pathlib import Path
 from threading import Lock
 from urllib.parse import urlsplit
 
-from .catalog import CLIENT_CREATE_ID, CLIENT_EDIT_ID, KEPT_CLIENT_NAME_PATTERN, PROFILE_UPDATE_ID, PROJECT_EDIT_ID, SIGN_OUT_ID
+from .catalog import CLIENT_CREATE_ID, CLIENT_EDIT_ID, KEPT_CLIENT_NAME_PATTERN, PROFILE_UPDATE_ID, PROJECT_EDIT_ID, PROJECT_DELETE_ID
 from .results import read_report
-from .workspace import stage_checkout
+from .workspace import UNAUTHENTICATED_TESTS, stage_checkout
 
 APP_ROOT = Path(__file__).resolve().parents[1]
+DEFAULT_GRANTS_URL = "https://testgrants.aiplanet.ai"
 APP_SETTINGS = {"GRANTS_URL", "GRANTS_EMAIL", "GRANTS_PASSWORD", "GRANTS_TEST_CLIENT"}
 AUTH_SUITE = {
     "id": "auth.setup", "class": "tests.AuthSetup", "method": "saveLoginState",
     "invocations": 1, "verifies": "The selected Grants account signed in and its authenticated session was saved.",
-    "assertion": "QA account reached the authenticated dashboard",
+    "assertion": "Grants sign-in did not complete. Check the selected account's credentials and the login page.",
 }
 DELETE_KEPT_CLIENT = {
     "id": "client.delete.kept", "class": "tests.ClientsTest", "method": "deleteKeptClient",
-    "invocations": 1, "auth": "session", "verifies": "The kept sample was removed and no longer appears.",
+    "invocations": 1, "auth": "credentials", "verifies": "The kept sample was removed and no longer appears.",
     "assertion": "Grants did not verify deletion of the selected client.",
 }
 CREATE_NAMED_CLIENT = {
     "id": "client.create.named", "class": "tests.ClientsTest", "method": "createNamedClient",
-    "invocations": 1, "auth": "session", "proof": "client-created.jpg",
+    "invocations": 1, "auth": "credentials", "proof": "client-created.jpg",
     "verifies": "Grants saved the client and showed it again after reopening Manage Clients. The client was kept.",
     "assertion": "Grants did not confirm the new client. Check Manage Clients before submitting again.",
 }
 LOOK_UP_NAMED_CLIENT = {
     "id": "client.lookup.named", "class": "tests.ClientsTest", "method": "inspectNamedClient",
-    "invocations": 1, "auth": "session", "proof": "client-before-delete.jpg",
+    "invocations": 1, "auth": "credentials", "proof": "client-before-delete.jpg",
     "verifies": "Grants showed one client with the exact name and zero projects. Review the screenshot before approving deletion.",
     "assertion": "The runner could not verify an exact empty client for deletion.",
 }
 DELETE_NAMED_CLIENT = {
     "id": "client.delete.named", "class": "tests.ClientsTest", "method": "deleteNamedClient",
-    "invocations": 1, "auth": "session", "proof": "client-after-delete.jpg",
+    "invocations": 1, "auth": "credentials", "proof": "client-after-delete.jpg",
     "verifies": "Grants removed the confirmed client. It was absent after reopening Manage Clients.",
     "assertion": "The runner could not verify deletion. Check Manage Clients before trying again.",
 }
 LIST_CLIENTS = {
     "id": "client.list.selectable", "class": "tests.ClientsTest", "method": "listSelectableClients",
-    "invocations": 1, "auth": "session", "verifies": "Loaded client names from Manage Clients.",
+    "invocations": 1, "auth": "credentials", "verifies": "Loaded client names from Manage Clients.",
     "assertion": "The runner could not read the client list for this account.",
 }
 CLIENT_EDIT_FORM = {
     "id": "client.edit.form", "class": "tests.ClientsTest", "method": "readNamedClientDetails",
-    "invocations": 1, "auth": "session", "verifies": "Loaded the saved client details from Grants.",
+    "invocations": 1, "auth": "credentials", "verifies": "Loaded the saved client details from Grants.",
     "assertion": "The runner could not read the selected client's details.",
 }
 DELETE_SELECTED_CLIENTS = {
     "id": "client.delete.selected", "class": "tests.ClientsTest", "method": "deleteSelectedClients",
-    "invocations": 1, "auth": "session", "proof": "client-after-delete.jpg",
+    "invocations": 1, "auth": "credentials", "proof": "client-after-delete.jpg",
     "verifies": "Grants removed the selected clients. Their names were absent after reopening Manage Clients.",
     "assertion": "Grants did not verify removal of every selected client.",
 }
 PROJECT_FORM = {
     "id": "project.form.options", "class": "tests.ProjectTest", "method": "describeCreateProjectForm",
-    "invocations": 1, "auth": "session", "verifies": "Opened Create Project and loaded the form options.",
+    "invocations": 1, "auth": "credentials", "verifies": "Opened Create Project and loaded the form options.",
     "assertion": "Grants did not open the project form for the selected client.",
 }
 PROJECT_LIST = {
     "id": "project.list.selectable", "class": "tests.ProjectTest", "method": "listProjectsForSelectedClient",
-    "invocations": 1, "auth": "session", "verifies": "Loaded projects for the selected client.",
+    "invocations": 1, "auth": "credentials", "verifies": "Loaded projects for the selected client.",
     "assertion": "The runner could not read the selected client's projects.",
 }
 PROJECT_EDIT_FORM = {
     "id": "project.edit.form", "class": "tests.ProjectTest", "method": "readSelectedProjectDetails",
-    "invocations": 1, "auth": "session", "verifies": "Loaded the saved project details from Grants.",
+    "invocations": 1, "auth": "credentials", "verifies": "Loaded the saved project details from Grants.",
     "assertion": "The runner could not read the selected project's details.",
 }
 CREATE_PROJECT = {
     "id": "project.create.named", "class": "tests.ProjectTest", "method": "saveProjectForSelectedClient",
-    "invocations": 1, "auth": "session", "title": "Create a project", "proof": "project-created.jpg",
+    "invocations": 1, "auth": "credentials", "title": "Create a project", "proof": "project-created.jpg",
     "verifies": "Grants saved the project and displayed it after reopening the selected client's project list.",
     "assertion": "Grants did not verify the saved project. Check the client's project list for the submitted name.",
 }
@@ -134,38 +135,70 @@ class Runner:
         self.auth_storage = auth_storage or self.storage / "auth"
         self.auth_lock = auth_lock or Lock()
         self.client_override = client_override
+        self.progress_context = None
+        self.report_session = None
         self.visible_client_cancel = False
         self.repo = Path(self.base_env.get("GRANTS_REPO") or APP_ROOT.parent / "Grants-Automation-agent").expanduser()
+
+    def begin_report_session(self, browser_id):
+        if self.report_session is not None and self.report_session.can_reuse(browser_id, self.environment()):
+            return
+        self.end_report_session()
+        from .report_browser import ReportBrowserSession
+        self.report_session = ReportBrowserSession(self, browser_id)
+
+    def end_report_session(self):
+        if self.report_session is not None:
+            self.report_session.close()
+            self.report_session = None
 
     def environment(self):
         env = dict(self.base_env)
         if self.client_override:
             env["GRANTS_TEST_CLIENT"] = self.client_override
         settings_path = env.pop("QA_RUNNER_ENV_FILE", "").strip()
-        if not settings_path:
-            return env
-        settings = Path(settings_path).expanduser()
-        try:
-            if settings.stat().st_mode & 0o077:
-                raise ValueError("The QA runner settings file must be readable only by its owner.")
-            lines = settings.read_text().splitlines()
-        except OSError:
-            raise ValueError("The QA runner settings file could not be read.") from None
-        for line in lines:
-            if not line.strip() or line.lstrip().startswith("#"):
-                continue
-            key, separator, value = line.partition("=")
-            if not separator or key.strip() not in APP_SETTINGS:
-                raise ValueError("The QA runner settings file accepts only documented GRANTS_* fields.")
-            if value and not (key.strip() == "GRANTS_TEST_CLIENT" and self.client_override):
-                env[key.strip()] = value
+        if settings_path:
+            settings = Path(settings_path).expanduser()
+            try:
+                if settings.stat().st_mode & 0o077:
+                    raise ValueError("The QA runner settings file must be readable only by its owner.")
+                lines = settings.read_text().splitlines()
+            except OSError:
+                raise ValueError("The QA runner settings file could not be read.") from None
+            for line in lines:
+                if not line.strip() or line.lstrip().startswith("#"):
+                    continue
+                key, separator, value = line.partition("=")
+                if not separator or key.strip() not in APP_SETTINGS:
+                    raise ValueError("The QA runner settings file accepts only documented GRANTS_* fields.")
+                if value and not (key.strip() == "GRANTS_TEST_CLIENT" and self.client_override):
+                    env[key.strip()] = value
+        if not env.get("GRANTS_URL", "").strip():
+            env["GRANTS_URL"] = DEFAULT_GRANTS_URL
         return env
 
+    def report_options(self, client, project, browser_id):
+        from .report_runs import report_options
+        return report_options(self, client, project, browser_id)
+
+    def run_report(self, suite_id, client, project, fields, period, browser_id, completed=(), *, allow_submitted=False):
+        from .report_runs import run_report
+        return run_report(self, suite_id, client, project, fields, period, browser_id, completed, allow_submitted=allow_submitted)
+
     def run_suite(self, suite_id, rerun_of=None):
+        from .report_runs import REPORT_METHODS
+        if suite_id == "recovery.reset.full":
+            raise ValueError("Choose Forgot password in Grants QA so the agent can ask for your email code.")
+        if suite_id == "auth.password.change":
+            raise ValueError("Choose Change the account password in Grants QA to enter a private replacement password.")
+        if suite_id in REPORT_METHODS or suite_id == "report.flow.full":
+            raise ValueError("Choose this report in Grants QA, then select its client and project.")
         if suite_id == CLIENT_EDIT_ID:
             raise ValueError("Choose Edit a client in Grants QA to select a client and update its details.")
         if suite_id == PROJECT_EDIT_ID:
             raise ValueError("Choose Edit project details in Grants QA to select a client and its project.")
+        if suite_id == PROJECT_DELETE_ID:
+            raise ValueError("Choose Delete a project in Grants QA, select its client and project, and confirm deletion.")
         suite = self.catalog.require(suite_id)
         run_id = self._run(suite, rerun_of)
         if suite_id == CLIENT_CREATE_ID and self.get_run_result(run_id)["stage"] == "duplicate":
@@ -200,7 +233,7 @@ class Runner:
         locations = (("Springfield", "IL", "62701"), ("San Francisco", "CA", "94102"), ("Boston", "MA", "02108"))
         city, state, postal_code = locations[seed % len(locations)]
         return self._validated_client_fields({
-            "name": f"QA Client {1000 + seed % 9000}",
+            "name": f"Client {100 + seed % 900}",
             "organization": f"QA Community Services {suffix}",
             "address": f"{100 + seed % 900} Example Avenue",
             "city": city,
@@ -222,9 +255,11 @@ class Runner:
                            project_fields={"client": self._client_name(client)})
         return self.get_run_result(run_id)
 
-    def create_project(self, client, fields, options, browser_id):
+    def create_project(self, client, fields, options, browser_id, *, auto_dates=False):
         validated = self._validated_project_fields(fields, options)
         validated["client"] = self._client_name(client)
+        if auto_dates:
+            validated["auto_dates"] = "true"
         return self._run(CREATE_PROJECT, browser_id=browser_id, project_fields=validated)
 
     def list_projects(self, client, browser_id):
@@ -236,6 +271,11 @@ class Runner:
                            project_fields={"client": self._client_name(client), "original_name": project})
         return self.get_run_result(run_id)
 
+    def delete_project(self, client, project, browser_id):
+        fields = {"client": self._client_name(client), "name": self._client_name(project, "project name"),
+                  "delete_confirmed": "true"}
+        return self._run(self.catalog.require(PROJECT_DELETE_ID), browser_id=browser_id, project_fields=fields)
+
     def update_project(self, client, project, fields, details, browser_id):
         values = self._validated_project_fields(fields, details)
         if details["values"]["clearance"] and not values["clearance"]:
@@ -246,15 +286,15 @@ class Runner:
 
     @staticmethod
     def generated_project_fields(options):
-        suffix = uuid.uuid4().hex[:12].upper()
+        project_id = str(1000 + int(uuid.uuid4().hex[:12], 16) % 9000)
         earliest = date(options["first_year"], 1, 1)
         latest = date(options["last_year"], 12, 31)
         start = min(max(date.today() - timedelta(days=30), earliest), latest - timedelta(days=30))
         end = min(start + timedelta(days=120), latest)
         return {
-            "name": f"QA Project {1000 + int(suffix, 16) % 9000}",
-            "description": "Sample Grants project for an automated QA check.",
-            "award_id": f"QA-{suffix}", "uei": uuid.uuid4().hex[:12].upper(),
+            "name": f"Project {project_id}",
+            "description": "Sample Grants project.",
+            "award_id": f"PROJECT-{project_id}", "uei": uuid.uuid4().hex[:12].upper(),
             "start": start.isoformat(), "end": end.isoformat(),
             "award_received": (start + timedelta(days=14)).isoformat(), "clearance": "",
             "status": secrets.choice(options["statuses"])["value"],
@@ -405,6 +445,12 @@ class Runner:
         if not path.is_file():
             raise ValueError("No completed run was found for that ID.")
         result = json.loads(path.read_text())
+        if (result.get("suite_id") == AUTH_SUITE["id"] and result.get("outcome") == "failed"
+                and result.get("detail") == "QA account reached the authenticated dashboard"):
+            result["detail"] = AUTH_SUITE["assertion"]
+        if (result.get("suite_id") == "auth.login.valid" and result.get("outcome") == "failed"
+                and result.get("detail") == "Valid sign-in reaches the authenticated dashboard"):
+            result["detail"] = self.catalog.require("auth.login.valid")["assertion"]
         if "steps" not in result:
             result["steps"] = self._run_steps(path.parent, result)
         if result.get("suite_id") == "client.create.saved" and result.get("outcome") == "passed":
@@ -412,22 +458,27 @@ class Runner:
                 report = ET.parse(path.parent / "surefire" / "testng-results.xml")
                 cleanup = report.find(".//class[@name='tests.ClientsTest']/test-method"
                                       "[@name='removeCreatedClient'][@is-config='true'][@status='PASS']")
-                if cleanup is not None:
+                if cleanup is not None and "sample_client" not in result:
                     result["sample_client"] = f"QA Demo Client {run_id[:12]}"
             except (OSError, ET.ParseError):
                 pass
         return result
 
-    def _run(self, suite, rerun_of=None, sample_target=None, client_fields=None, browser_id=None, project_fields=None):
+    def _run(self, suite, rerun_of=None, sample_target=None, client_fields=None, browser_id=None, project_fields=None, report_fields=None):
         run_id = uuid.uuid4().hex
         folder = self.storage / "runs" / run_id
         folder.mkdir(parents=True, mode=0o700)
+        if self.progress_context is not None and suite["id"].startswith("report."):
+            self.progress_context.register(folder)
         started = time.monotonic()
         selector = f'{suite["class"]}#{suite["method"]}'
         try:
             with (self.storage / "runner.lock").open("a") as lock:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                outcome = self._execute(suite, selector, folder, sample_target, client_fields, project_fields)
+                if report_fields is None:
+                    outcome = self._execute(suite, selector, folder, sample_target, client_fields, project_fields)
+                else:
+                    outcome = self._execute(suite, selector, folder, sample_target, client_fields, project_fields, report_fields)
         except BlockingIOError:
             outcome = self._blocked("queue", "Another QA run is active. Try again once it finishes.")
         except ValueError as error:
@@ -438,7 +489,7 @@ class Runner:
             outcome = self._blocked("runner", "The runner could not start or access local run files.")
         proof = self._proof(folder, suite)
         result = {
-            "run_id": run_id, "suite_id": suite["id"], "selector": selector,
+            "run_id": run_id, "suite_id": suite["id"], "selector": selector, "title": suite.get("title"),
             "expected_invocations": suite["invocations"],
             "elapsed_seconds": round(time.monotonic() - started, 2),
             "counts": {"passed": 0, "failed": 0, "skipped": 0},
@@ -446,14 +497,16 @@ class Runner:
             "evidence": self._evidence(folder),
             "proof": proof,
             "full_page_proof": bool(proof),
-            "private": client_fields is not None or project_fields is not None or suite["id"] == LIST_CLIENTS["id"],
+            "private": client_fields is not None or project_fields is not None or report_fields is not None or suite["id"] == LIST_CLIENTS["id"],
             "browser_id": browser_id,
         } | outcome
         if client_fields and "name" in client_fields and result["outcome"] == "passed":
             result["client_name"] = client_fields["name"]
-        if suite["id"] in {CREATE_PROJECT["id"], PROJECT_EDIT_ID}:
+        if suite["id"] in {CREATE_PROJECT["id"], PROJECT_EDIT_ID, PROJECT_DELETE_ID}:
             result.update(project_name=project_fields["name"], client_name=project_fields["client"])
-        field = RUN_DATA_FIELDS.get(suite["id"])
+        if report_fields is not None:
+            result.update(client_name=report_fields['client'], project_name=report_fields['project'])
+        field = "report_data" if report_fields is not None else RUN_DATA_FIELDS.get(suite["id"])
         if field:
             data = self._read_run_data(folder)
             if field == "client_deletions":
@@ -469,7 +522,7 @@ class Runner:
                     result["detail"] = detail
             elif isinstance(data, list):
                 result[field] = data
-            elif field in {"project_options", "client_details", "project_edit_details"} and isinstance(data, dict):
+            elif field in {"project_options", "client_details", "project_edit_details", "report_data"} and isinstance(data, dict):
                 result[field] = data
             if result["outcome"] == "passed" and field not in result and suite["id"] in REQUIRED_RUN_DATA:
                 result.update(self._blocked("report", REQUIRED_RUN_DATA[suite["id"]]))
@@ -479,23 +532,33 @@ class Runner:
         pending.replace(folder / "result.json")
         return run_id
 
-    def _execute(self, suite, selector, folder, sample_target=None, client_fields=None, project_fields=None):
+    def _execute(self, suite, selector, folder, sample_target=None, client_fields=None, project_fields=None, report_fields=None):
         if suite.get("manual"):
             return self._blocked("prerequisite", suite["manual"])
+        if self.report_session is not None:
+            if report_fields is not None or suite["id"] in {LIST_CLIENTS["id"], PROJECT_LIST["id"]}:
+                fields = report_fields if report_fields is not None else ({"client": project_fields["client"]} if project_fields else {})
+                return self.report_session.execute(suite, folder, fields)
+            self.end_report_session()
         settings = self.environment()
         origin = self._origin(settings)
         client = settings.get("GRANTS_TEST_CLIENT", "").strip()
         project = suite["class"] == "tests.ProjectTest" and project_fields is None and suite["id"] != "project.create.required"
         profile_update = suite["id"] == PROFILE_UPDATE_ID
-        needs_session = suite.get("auth") == "session"
+        unauthenticated = suite["class"] in UNAUTHENTICATED_TESTS
+        needs_session = not unauthenticated and suite.get("auth") == "session"
         refresh = suite["id"] == AUTH_SUITE["id"]
+        account_email = settings.get("GRANTS_EMAIL", "").strip().casefold()
+        account_identity = hashlib.sha256(f"{origin}\n{account_email}".encode()).hexdigest() if account_email else ""
         if project and not client:
             return self._blocked("fixture", "Create a dedicated QA client in Grants, then enter its exact name under Account before running project checks.")
-        needs_credentials = refresh or suite.get("auth") == "credentials"
+        needs_credentials = (suite["id"] == "auth.login.valid" if unauthenticated
+                             else refresh or suite.get("auth") in {"credentials", "session"})
+        capture_auth = needs_credentials and not unauthenticated and not refresh and suite["id"] != "dashboard.session.logout"
         if needs_credentials and not all(settings.get(name, "").strip() for name in ("GRANTS_EMAIL", "GRANTS_PASSWORD")):
             return self._blocked("credentials", "Set GRANTS_EMAIL and GRANTS_PASSWORD for the QA account.")
 
-        auth_file = self.saved_auth_path(origin)
+        auth_file = None if unauthenticated else self.saved_auth_path(origin)
         if refresh:
             auth_file.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         if needs_session:
@@ -511,7 +574,7 @@ class Runner:
         keep = suite["id"] == CLIENT_CREATE_ID
         receipt = None
         if keep or sample_target:
-            ledger = self._kept_directory(settings, origin, auth_file)
+            ledger = self.retained_storage / account_identity
             if keep:
                 client_fields = self._generated_client_fields(folder.name[:12])
                 if any(name == client_fields["name"] for _, name in self._kept_receipts(ledger)):
@@ -525,7 +588,7 @@ class Runner:
                 receipt = matches[0]
 
         try:
-            timeout = float(settings.get("GRANTS_RUN_TIMEOUT", "240"))
+            timeout = float(settings.get("GRANTS_RUN_TIMEOUT", str(suite.get("timeout_seconds", 240))))
         except ValueError:
             timeout = 0
         if not math.isfinite(timeout) or timeout <= 0:
@@ -545,27 +608,32 @@ class Runner:
                 f"-Dtest={selector}", f"-Dsurefire.reportsDirectory={reports}",
                 f"-Dqa.extent.report={folder / 'ExtentReport.html'}",
                 f"-Dqa.screenshot.dir={folder / 'screenshots'}",
-                f"-Dqa.proof.dir={folder / 'proof'}",
+                f"-Dqa.proof.dir={folder / 'proof'}", f"-Dqa.download.dir={folder / 'downloads'}",
                 f"-Dqa.steps.file={folder / 'steps.txt'}",
                 f"-Dqa.standard.proof={suite.get('standard_proof', '')}",
                 f"-Dqa.run.id={folder.name[:12]}", "-Dsurefire.failIfNoSpecifiedTests=true",
             ]
             if needs_session or refresh:
                 command.append(f"-Dqa.auth.file={active_auth}")
-            if suite["id"] in RUN_DATA_FIELDS:
+            if capture_auth:
+                command.append(f"-Dqa.auth.output={active_auth}")
+            if suite["id"] in RUN_DATA_FIELDS or report_fields is not None:
                 command.append(f"-Dqa.run.data.file={folder / 'run-data.json'}")
             if suite["id"] == "client.create.cancel" and self.visible_client_cancel:
                 command.append("-Dqa.client.cancel.visible=true")
             if profile_update:
-                command.append(f"-Dqa.profile.phone.dir={self.reservation_storage / 'profile-test-phones'}")
                 last_names = self.reservation_storage / "profile-test-last-names" / account_identity
                 command.append(f"-Dqa.profile.last.name.dir={last_names}")
             if project:
                 command.append(f"-Dgrants.test.client={client}")
             if keep:
                 command.append(f"-Dqa.keep.client.receipt={receipt}")
+            if suite["id"] == "client.create.saved":
+                command.append(f"-Dqa.sample.client.name={self._generated_client_fields(folder.name[:12])['name']}")
             if sample_target:
                 command.append(f"-Dqa.delete.client.receipt={receipt}")
+            if suite["id"] == "report.flow.full" or report_fields is not None:
+                command.append("-Dqa.workflow.visible=true")
             command.append("test")
             exclusions = {"OPENAI_API_KEY", "OPENAI_MODEL", "GEMMA_CHAT_URL", "QA_MODEL_PROVIDER"}
             if not needs_credentials:
@@ -578,6 +646,15 @@ class Runner:
                 env["QA_NEW_CLIENT_NAME"] = sample_target
             if project_fields is not None:
                 env.update({f"QA_PROJECT_{field.upper()}": value for field, value in project_fields.items()})
+            if report_fields is not None:
+                for field, value in report_fields.items():
+                    if field != "upload_bytes":
+                        env["QA_REPORT_" + field.upper()] = str(value)
+                if "upload_bytes" in report_fields:
+                    upload = workspace / "sf-424c-upload.xlsx"
+                    upload.write_bytes(report_fields["upload_bytes"])
+                    upload.chmod(0o600)
+                    env["QA_REPORT_UPLOAD_PATH"] = str(upload)
             with (folder / "maven.log").open("wb") as log:
                 process = subprocess.Popen(command, cwd=workspace, env=env, stdin=subprocess.DEVNULL,
                                            stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
@@ -597,14 +674,13 @@ class Runner:
                                                        {name for name, status in deleted.items() if status == "deleted"})
 
             report = read_report(reports / "testng-results.xml", suite, exit_code)
-            if needs_session and (report.pop("auth_expired", False) or
-                                  (suite["id"] == SIGN_OUT_ID and report["outcome"] == "passed")):
+            if needs_session and report.pop("auth_expired", False):
                 owner = auth_file.with_suffix(".owner")
                 with self.auth_lock:
                     if owner.is_file() and owner.read_text() == saved_owner:
                         auth_file.unlink(missing_ok=True)
                         owner.unlink(missing_ok=True)
-            if refresh and report["outcome"] == "passed":
+            if (refresh and report["outcome"] == "passed") or (capture_auth and active_auth.is_file()):
                 if not active_auth.is_file():
                     return self._blocked("authentication", "Login passed and no saved state was generated.")
                 active_auth.chmod(0o600)
@@ -613,6 +689,7 @@ class Runner:
                 owner_file.write_text(self._auth_identity(identity, active_auth))
                 owner_file.chmod(0o600)
                 with self.auth_lock:
+                    auth_file.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
                     active_auth.replace(auth_file)
                     owner_file.replace(auth_file.with_suffix(".owner"))
             if keep and receipt.is_file():
@@ -625,6 +702,8 @@ class Runner:
                     self._remove_kept_receipts(account_identity, {original})
             if sample_target and report["outcome"] == "passed":
                 report.update(sample_client=sample_target, sample_state="deleted")
+            if suite["id"] == "client.create.saved" and report["outcome"] == "passed":
+                report['sample_client'] = self._generated_client_fields(folder.name[:12])['name']
             return report
 
     @staticmethod
@@ -646,6 +725,10 @@ class Runner:
             if (valid_scheme and parsed.hostname and parsed.username is None and parsed.password is None
                     and not parsed.path and not parsed.query and not parsed.fragment
                     and not any(character.isspace() for character in url)):
+                # Correct the known typo used by existing browser account settings.
+                # Custom QA origins continue to use exactly the configured host.
+                if url.casefold() == "https://testgarts.aiplanet.ai":
+                    return DEFAULT_GRANTS_URL
                 return url
         except ValueError:
             pass

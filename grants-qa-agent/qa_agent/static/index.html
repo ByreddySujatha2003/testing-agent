@@ -19,9 +19,12 @@
         <div class="auth-indicator" aria-hidden="true"></div>
         <div class="auth-state">
           <strong>Testing as</strong>
-          <span id="auth-status">Checking setup</span>
+          <span id="auth-status">No user login</span>
+          <span id="auth-role" hidden></span>
+          <span id="auth-app-status" hidden></span>
         </div>
-        <button type="button" class="primary" id="auth-button">Switch account</button>
+        <button type="button" class="primary" id="auth-button">Sign in</button>
+        <button type="button" class="quiet-button" id="signout-button" hidden>Sign out of agent</button>
       </div>
     </div>
   </header>
@@ -86,30 +89,29 @@
   </main>
   <dialog class="account-dialog" id="account-dialog" aria-labelledby="account-heading">
     <div class="panel-heading">
-      <h2 id="account-heading">Choose a Grants account</h2>
+      <h2 id="account-heading">Sign in to the agent and Grants</h2>
       <button type="button" class="quiet-button" id="close-account">Close</button>
     </div>
     <div class="account-options">
+      <p class="account-feedback" id="account-error" role="alert" hidden></p>
+      <p class="account-feedback" id="account-progress" role="status" hidden>Verifying your credentials in Grants…</p>
       <section class="account-option">
         <h3>Configured QA account</h3>
-        <p>Use the account saved on this Mac.</p>
-        <button type="button" class="primary" id="use-default" autofocus>Use configured account</button>
+        <p id="default-account-help">Sign in to the agent and Grants together using the configured Grants credentials.</p>
+        <button type="button" class="primary" id="use-default" autofocus>Sign in with configured account</button>
       </section>
       <form id="personal-form" class="account-option">
         <h3>Your Grants account</h3>
-        <p>Use your account for tests in this browser session.</p>
+        <p id="personal-help">Use your existing Grants credentials. We verify them in Grants before signing you in.</p>
+        <div id="personal-url-row" hidden>
+          <label for="personal-url">Grants QA URL</label>
+          <input type="url" id="personal-url" maxlength="2048" placeholder="https://qa.example.test" autocomplete="url">
+        </div>
         <label for="personal-email">Grants email</label>
         <input type="email" id="personal-email" maxlength="254" autocomplete="username" required>
         <label for="personal-password">Grants password</label>
         <input type="password" id="personal-password" maxlength="1024" autocomplete="current-password" required>
-        <button type="submit" class="primary">Sign in with my account</button>
-      </form>
-      <form id="client-form" class="account-option">
-        <h3>QA client for project checks</h3>
-        <p id="client-help">Create or choose a dedicated QA client in Grants. Enter its exact name here or leave it blank to use the default.</p>
-        <label for="test-client">QA client name</label>
-        <input id="test-client" maxlength="200" autocomplete="off" aria-describedby="client-help">
-        <button type="submit" class="quiet-button">Save client choice</button>
+        <button type="submit" class="primary">Sign in with this account</button>
       </form>
     </div>
   </dialog>

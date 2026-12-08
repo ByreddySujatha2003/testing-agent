@@ -92,7 +92,7 @@ public class ManageReportsTest extends AuthenticatedBaseTest{
 		report.saveButton();
 		report.assertSectionComplete("Collaborators");
 		System.out.println("collab section completed successfully");
-		report.BRcertification("sdfsa", "4872742347","qa-user7@example.test","11/25/2026","sdfasdf");
+		report.BRcertification("sdfsa", "4872742347","certification@example.com",java.time.LocalDate.now().format(java.time.format.DateTimeFormatter.ofPattern("MM/dd/uuuu")),"sdfasdf");
 		report.saveButton();
 		report.assertSectionComplete("Certification");
 		System.out.println("certification section completed successfully");
@@ -102,12 +102,10 @@ public class ManageReportsTest extends AuthenticatedBaseTest{
 		if(envclearancedate) {
 			System.out.println("environmental clearance date is required");
 			page.getByRole(AriaRole.BUTTON, new Page.GetByRoleOptions().setName("Edit Project")).click();
-			page.getByRole(AriaRole.BUTTON, new Page.GetByRoleOptions().setName("Select date")).click();
-			ProjectPage project=new ProjectPage(page);
-			project.selectCalendarDate("11","21","2026");
-		    page.getByRole(AriaRole.BUTTON, new Page.GetByRoleOptions().setName("Update")).click();
+            java.time.LocalDate selected = new ProjectPage(page).updateEnvironmentalClearanceDate(java.time.LocalDate.now());
 		    System.out.println("environmental clearance date is updated");
 			report.openProjectReports(projname);
+            report.assertEnvironmentalClearanceDate(selected);
 		    page.getByRole(AriaRole.BUTTON, new Page.GetByRoleOptions().setName("Complete Report")).click();
 		    page.waitForTimeout(3000);
 		}

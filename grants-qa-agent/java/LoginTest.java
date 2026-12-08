@@ -1,11 +1,11 @@
 package tests;
 
-import base.BaseTest;
+import base.UnauthenticatedBaseTest;
 import base.QaEnvironment;
 import org.testng.annotations.Test;
 import pages.LoginPage;
 
-public class LoginTest extends BaseTest {
+public class LoginTest extends UnauthenticatedBaseTest {
     @Test
     public void validLogin() {
         new LoginPage(page).login(

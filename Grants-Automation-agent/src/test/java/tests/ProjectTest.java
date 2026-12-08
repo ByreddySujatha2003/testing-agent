@@ -20,7 +20,10 @@ public class ProjectTest extends AuthenticatedBaseTest{
 		this.page=page;
 	}
 	String clientname="Test-Client";
-	public String startyear="2026",startmonth="8",endyear="2028",endmonth="2";
+	private java.time.LocalDate preferredStart=java.time.LocalDate.now().minusDays(30);
+    private java.time.LocalDate preferredEnd=preferredStart.plusDays(120);
+    public String startyear=Integer.toString(preferredStart.getYear()),startmonth=Integer.toString(preferredStart.getMonthValue()-1),
+            endyear=Integer.toString(preferredEnd.getYear()),endmonth=Integer.toString(preferredEnd.getMonthValue()-1);
 	// Called by GrantsEndToEndTest after client creation.
 	public void createProject(String projname, String clientname, String awardId) {
 		ProjectPage project=new ProjectPage(page);
@@ -30,18 +33,14 @@ public class ProjectTest extends AuthenticatedBaseTest{
 		project.description("afdfadf");
 		project.awardIdNumber(awardId);
 		project.ueiNumber("ASR08HGHJ44S");
-		project.selectStartDate();
-		project.selectCalendarDate(startmonth,"21",startyear);
-	    project.selectEndDate();
-	    System.out.println(endmonth+" "+endyear);
-	    project.selectCalendarDate(endmonth,"23",endyear);
-	    project.selectAwardReceivedDate();
-	    project.selectCalendarDate("11","23","2026");
+        java.util.List<java.time.LocalDate> dates=project.selectProjectDates(preferredStart, preferredEnd, preferredStart.plusDays(14));
+        startyear=Integer.toString(dates.get(0).getYear());startmonth=Integer.toString(dates.get(0).getMonthValue()-1);
+        endyear=Integer.toString(dates.get(1).getYear());endmonth=Integer.toString(dates.get(1).getMonthValue()-1);
 	    project.selectAwardStatus("Applied");
 		project.saveproject();
 		PlaywrightAssertions.assertThat(page.getByTitle(projname)).isVisible();	
 	}
-	//@Test
+	@Test
 	public void switchClient() {
 		ProjectPage project=new ProjectPage(page);
 		project.ProjectPagePath(clientname);
@@ -116,7 +115,7 @@ public class ProjectTest extends AuthenticatedBaseTest{
 		project.createProjectButton();
 		return project;
 	}
-	//@Test
+	@Test
 	public void ManageReports() {
 		ProjectPage project=new ProjectPage(page);
 		project.ProjectPagePath(clientname);

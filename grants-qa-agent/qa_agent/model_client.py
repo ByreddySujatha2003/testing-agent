@@ -7,7 +7,7 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
-LOCAL_GEMMA_URL = "http://127.0.0.1:8080/v1/chat/completions"
+LOCAL_GEMMA_URL = "http://127.0.0.1:8090/v1/chat/completions"
 
 
 class ProviderError(Exception):

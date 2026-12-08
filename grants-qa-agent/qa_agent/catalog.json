@@ -16,7 +16,7 @@
     "assertion": "The sample client did not appear as expected in the client list.",
     "proof": "client-created.jpg",
     "area": "Clients",
-    "auth": "session"
+    "auth": "credentials"
   },
   {
     "id": "client.create.keep",
@@ -35,7 +35,7 @@
     "assertion": "The sample client did not appear as expected in the client list.",
     "proof": "client-created.jpg",
     "area": "Clients",
-    "auth": "session"
+    "auth": "credentials"
   },
   {
     "id": "project.create.saved",
@@ -54,7 +54,7 @@
     "assertion": "The sample project did not appear as expected in the project list.",
     "proof": "project-created.jpg",
     "area": "Projects",
-    "auth": "session"
+    "auth": "credentials"
   },
   {
     "id": "project.create.required",
@@ -72,7 +72,7 @@
     "title": "Check create project field validations",
     "summary": "A blank project form should ask for the required details.",
     "area": "Projects",
-    "auth": "session"
+    "auth": "credentials"
   },
   {
     "id": "project.create.uei",
@@ -90,7 +90,7 @@
     "title": "Reject an invalid UEI",
     "summary": "The project form should reject invalid Unique Entity Identifiers.",
     "area": "Projects",
-    "auth": "session"
+    "auth": "credentials"
   },
   {
     "id": "project.create.cancel",
@@ -107,7 +107,7 @@
     "title": "Cancel a new project",
     "summary": "An unsaved project name should clear when the form is reopened.",
     "area": "Projects",
-    "auth": "session"
+    "auth": "credentials"
   },
   {
     "id": "project.edit.rename",
@@ -126,14 +126,18 @@
     "summary": "Save a new project name, reopen the project list, and look for the new name.",
     "proof": "project-renamed.jpg",
     "area": "Projects",
-    "auth": "session"
+    "auth": "credentials"
   },
   {
     "id": "project.edit.details",
     "class": "tests.ProjectTest",
     "method": "updateSelectedProject",
     "invocations": 1,
-    "aliases": ["Edit a project", "Edit project details", "Update an existing project"],
+    "aliases": [
+      "Edit a project",
+      "Edit project details",
+      "Update an existing project"
+    ],
     "verifies": "Grants confirmed the updated project details after reopening the editor.",
     "fixture": "Uses a project selected from the signed-in Grants account.",
     "assertion": "The runner could not verify the updated project details in Grants.",
@@ -141,7 +145,27 @@
     "summary": "Choose a client and a project, then edit its saved details.",
     "proof": "project-edited.jpg",
     "area": "Projects",
-    "auth": "session"
+    "auth": "credentials"
+  },
+  {
+    "id": "project.delete.selected",
+    "title": "Delete a project",
+    "summary": "Choose a client and one of its projects, confirm deletion, then verify that the project stays removed.",
+    "area": "Projects",
+    "class": "tests.ProjectTest",
+    "method": "deleteSelectedProject",
+    "invocations": 1,
+    "aliases": [
+      "Delete a project",
+      "Delete project",
+      "Remove a project"
+    ],
+    "verifies": "Grants deleted the selected project; it was absent after reopening the selected client.",
+    "fixture": "Select an existing client and project and confirm deletion in the agent.",
+    "assertion": "Grants did not verify deletion of the selected project. Check its current status before trying again.",
+    "auth": "credentials",
+    "explicit": true,
+    "proof": "project-deleted.jpg"
   },
   {
     "id": "auth.login.valid",
@@ -155,7 +179,7 @@
     ],
     "verifies": "The selected Grants account signed in and reached the authenticated dashboard.",
     "fixture": "configured QA account credentials",
-    "assertion": "Valid sign-in reaches the authenticated dashboard",
+    "assertion": "Grants did not complete sign-in with the selected credentials.",
     "title": "Check sign-in",
     "summary": "Sign in and check that the Grants dashboard opens.",
     "area": "Sign-in",
@@ -177,7 +201,7 @@
     "verifies": "The Manage Clients page opens.",
     "fixture": "Uses the selected Grants account.",
     "assertion": "Open the client list",
-    "auth": "session",
+    "auth": "credentials",
     "standard_proof": "client-list",
     "proof": "client-list.jpg"
   },
@@ -196,7 +220,7 @@
     "verifies": "Saving a blank form shows the expected required-field messages.",
     "fixture": "Uses the selected Grants account.",
     "assertion": "Grants did not show the expected required-field messages for the blank client form.",
-    "auth": "session"
+    "auth": "credentials"
   },
   {
     "id": "client.create.cancel",
@@ -213,7 +237,7 @@
     "verifies": "The draft was absent after reopening Manage Clients, and a fresh form had an empty name field.",
     "fixture": "Fills a uniquely named draft in the selected Grants account.",
     "assertion": "Grants did not discard the draft after Cancel.",
-    "auth": "session",
+    "auth": "credentials",
     "proof": "client-canceled.jpg"
   },
   {
@@ -231,7 +255,7 @@
     "verifies": "The close button dismisses the client form.",
     "fixture": "Uses the selected Grants account.",
     "assertion": "Close the client form",
-    "auth": "session"
+    "auth": "credentials"
   },
   {
     "id": "client.create.discard",
@@ -248,7 +272,7 @@
     "verifies": "Reopening the form clears the unsaved name.",
     "fixture": "Uses the selected Grants account.",
     "assertion": "Discard an unsaved client name",
-    "auth": "session"
+    "auth": "credentials"
   },
   {
     "id": "client.edit.name",
@@ -266,7 +290,7 @@
     "verifies": "Grants confirmed the client details after reopening the editor.",
     "fixture": "Uses the client selected from the signed-in Grants account.",
     "assertion": "The runner could not verify the client details in Grants.",
-    "auth": "session",
+    "auth": "credentials",
     "action": "edit_client",
     "proof": "client-edited.jpg"
   },
@@ -385,7 +409,7 @@
     "verifies": "Grants switched to the other theme and offered the option to switch back.",
     "fixture": "Uses the selected Grants account.",
     "assertion": "Grants did not display the expected theme after switching.",
-    "auth": "session"
+    "auth": "credentials"
   },
   {
     "id": "dashboard.menu.toggle",
@@ -401,7 +425,7 @@
     "verifies": "The dashboard menu expands and collapses.",
     "fixture": "Uses the selected Grants account.",
     "assertion": "Open and close the dashboard menu",
-    "auth": "session"
+    "auth": "credentials"
   },
   {
     "id": "dashboard.screen.full",
@@ -417,14 +441,14 @@
     "verifies": "Grants entered full screen, then exited and returned to the normal browser view.",
     "fixture": "Uses the selected Grants account.",
     "assertion": "Grants did not enter full screen or did not return to the normal browser view.",
-    "auth": "session"
+    "auth": "credentials"
   },
   {
     "id": "dashboard.session.logout",
-    "title": "Sign out",
-    "summary": "Sign out of the saved Grants session and verify the dashboard requires sign-in again.",
+    "title": "Sign out of Grants",
+    "summary": "Sign in with the selected account in an isolated browser, sign out, and verify Grants requires sign-in again.",
     "area": "Dashboard",
-    "class": "tests.DashboardTest",
+    "class": "tests.SignOutTest",
     "method": "logOut",
     "invocations": 1,
     "aliases": [
@@ -432,30 +456,29 @@
       "Test sign out",
       "Test logout"
     ],
-    "verifies": "Grants returned to sign-in and required sign-in again when reopening the dashboard. Use Switch account to sign in for the next authenticated check.",
-    "fixture": "Uses the saved session for the selected Grants account. Sign in again after this check.",
+    "verifies": "The isolated Grants session returned to sign-in and required sign-in again when reopening the dashboard.",
+    "fixture": "Uses the selected account credentials in a fresh browser session and leaves the agent's saved login intact.",
     "assertion": "Grants did not return to sign-in or allowed dashboard access after sign-out.",
-    "auth": "session"
+    "auth": "credentials"
   },
   {
     "id": "profile.phone.update",
     "title": "Update profile",
-    "summary": "Save a generated phone number and add an unused two-digit suffix to the last name.",
+    "summary": "Read the names from Profile and save the same last name with a unique two-digit suffix.",
     "area": "Profile",
     "class": "tests.ProfileTest",
     "method": "updateGeneratedProfileDetails",
     "invocations": 1,
     "aliases": [
-      "Update profile phone number",
-      "Test profile phone update",
+      "Update profile",
+      "Update last name",
       "Test profile update",
-      "Test update profile details",
-      "Save a generated phone number"
+      "Run the profile update suite"
     ],
-    "verifies": "The updated last name and phone number were still visible after reopening Profile.",
-    "fixture": "Uses the Grants account you signed in with and leaves the generated values saved.",
-    "assertion": "Grants did not save the updated last name and phone number.",
-    "auth": "session"
+    "verifies": "The last name kept its existing base and saved a new two-digit suffix. First name, email, and phone stayed unchanged.",
+    "fixture": "Reads the actual first and last name fields on Profile. Appends two digits, or replaces the final two digits if already present. Leaves the change saved.",
+    "assertion": "Grants did not save the last-name suffix while preserving the other profile values.",
+    "auth": "credentials"
   },
   {
     "id": "profile.phone.invalid",
@@ -471,7 +494,7 @@
     "verifies": "The profile form shows the expected phone-number error.",
     "fixture": "Uses the Grants account you signed in with.",
     "assertion": "Reject an invalid phone number",
-    "auth": "session"
+    "auth": "credentials"
   },
   {
     "id": "profile.edit.cancel",
@@ -487,7 +510,7 @@
     "verifies": "Cancel returns to the dashboard.",
     "fixture": "Uses the Grants account you signed in with.",
     "assertion": "Cancel profile editing",
-    "auth": "session"
+    "auth": "credentials"
   },
   {
     "id": "profile.details.edit",
@@ -504,7 +527,7 @@
     "verifies": "Grants opened the Profile editor for the selected account.",
     "fixture": "Uses the Grants account signed in to Grants QA.",
     "assertion": "The Profile editor did not open.",
-    "auth": "session"
+    "auth": "credentials"
   },
   {
     "id": "auth.password.visibility",
@@ -520,24 +543,26 @@
     "verifies": "Password fields toggle their visibility.",
     "fixture": "Uses the selected Grants account.",
     "assertion": "Show and hide a password",
-    "auth": "session"
+    "auth": "credentials"
   },
   {
     "id": "auth.password.change",
     "title": "Change the account password",
-    "summary": "The app saves a replacement password.",
+    "summary": "Enter the current password, new password, and confirmation for the selected account.",
     "area": "Password settings",
-    "class": "tests.UpdatePasswordTest",
-    "method": "updatePasswithValidDetails",
+    "class": "tests.AgentPasswordChangeTest",
+    "method": "changePassword",
     "invocations": 1,
     "aliases": [
-      "Change the account password"
+      "Change the account password",
+      "Update password",
+      "Change my password"
     ],
     "verifies": "The app saves a replacement password.",
     "fixture": "Uses the selected Grants account.",
     "assertion": "Change the account password",
-    "auth": "session",
-    "manual": "Run with a disposable account and a private replacement password in Grants-Automation. This case changes the active password."
+    "auth": "credentials",
+    "action": "password_change"
   },
   {
     "id": "auth.password.empty",
@@ -553,7 +578,7 @@
     "verifies": "Blank password fields show required-field messages.",
     "fixture": "Uses the selected Grants account.",
     "assertion": "Check required password fields",
-    "auth": "session"
+    "auth": "credentials"
   },
   {
     "id": "auth.password.incorrect",
@@ -569,7 +594,7 @@
     "verifies": "The app shows the incorrect-current-password message.",
     "fixture": "Uses the selected Grants account.",
     "assertion": "Reject an incorrect current password",
-    "auth": "session"
+    "auth": "credentials"
   },
   {
     "id": "auth.password.mismatch",
@@ -585,7 +610,7 @@
     "verifies": "The confirmation mismatch message appears.",
     "fixture": "Uses the selected Grants account.",
     "assertion": "Reject mismatched passwords",
-    "auth": "session"
+    "auth": "credentials"
   },
   {
     "id": "auth.password.same",
@@ -601,7 +626,7 @@
     "verifies": "The app rejects reusing the current password.",
     "fixture": "Uses the selected Grants account.",
     "assertion": "Reject reuse of the same password",
-    "auth": "session",
+    "auth": "credentials",
     "manual": "Run with a disposable account in Grants-Automation. The original case submits a password update."
   },
   {
@@ -618,7 +643,7 @@
     "verifies": "The form shows the expected password-format errors.",
     "fixture": "Uses the selected Grants account.",
     "assertion": "Check password format rules",
-    "auth": "session"
+    "auth": "credentials"
   },
   {
     "id": "auth.password.cancel",
@@ -634,7 +659,7 @@
     "verifies": "Cancel returns to the dashboard.",
     "fixture": "Uses the selected Grants account.",
     "assertion": "Cancel a password change",
-    "auth": "session"
+    "auth": "credentials"
   },
   {
     "id": "recovery.email.invalid",
@@ -689,21 +714,24 @@
   },
   {
     "id": "recovery.reset.full",
-    "title": "Reset a password from an email code",
-    "summary": "A valid code permits setting a replacement password.",
+    "title": "Forgot password",
+    "summary": "Request an email OTP, enter the code in the agent, then choose a new password.",
     "area": "Forgot Password",
-    "listed": false,
+    "listed": true,
     "class": "tests.ForgotTest",
     "method": "resetPasswordEndtoEnd",
     "invocations": 1,
     "aliases": [
+      "Forgot password",
+      "Reset password",
+      "Reset my password",
       "Reset a password from an email code"
     ],
     "verifies": "A valid code permits setting a replacement password.",
     "fixture": "Runs before sign-in.",
     "assertion": "Reset a password from an email code",
     "auth": "anonymous",
-    "manual": "This original case needs an interactive email code and changes the account password. Use a disposable QA mailbox in Grants-Automation."
+    "action": "recovery"
   },
   {
     "id": "recovery.code.resend",
@@ -887,104 +915,152 @@
   },
   {
     "id": "report.flow.full",
-    "title": "Run the full Grants reporting workflow",
-    "summary": "The existing flow creates a QA client and project, then exercises baseline, semiannual, and annual reports.",
+    "title": "Grants reporting workflow",
+    "summary": "Select an existing client and project, then complete baseline, semiannual, and annual reports for that project.",
     "area": "Reports",
-    "class": "tests.GrantsEndToEndTest",
-    "method": "Grants",
+    "class": "tests.ReportActionsTest",
+    "method": "verifySubmittedReportingWorkflow",
     "invocations": 1,
     "aliases": [
-      "Run the full Grants reporting workflow"
+      "Grants reporting workflow",
+      "Run the full Grants reporting workflow",
+      "Run full grants reporting workflow",
+      "Run grants reporting workflow",
+      "Run reports entire flow",
+      "Run entire reports workflow"
     ],
-    "verifies": "The existing flow creates a QA client and project, then exercises baseline, semiannual, and annual reports.",
-    "fixture": "Creates client, project, and report records using the original Grants end-to-end flow. Its sample records remain for inspection.",
+    "verifies": "The selected project’s Grants reporting workflow completed.",
+    "fixture": "Uses only the existing client and project selected in the agent.",
     "assertion": "Run the full Grants reporting workflow",
-    "auth": "session",
-    "explicit": true
+    "auth": "credentials",
+    "explicit": true,
+    "timeout_seconds": 1800
   },
   {
     "id": "report.details.verify",
     "title": "Check project details in Reports",
     "summary": "The details in Reports match the fields saved on the project.",
     "area": "Reports",
-    "class": "tests.ProjectTest",
+    "class": "tests.ReportActionsTest",
     "method": "verifyProjectDetails",
     "invocations": 1,
     "aliases": [
       "Check project details in Reports"
     ],
     "verifies": "The details in Reports match the fields saved on the project.",
-    "fixture": "Uses the selected Grants account.",
+    "fixture": "Choose a client and project in Grants QA. The action works only on that selected project.",
     "assertion": "Check project details in Reports",
-    "auth": "session"
+    "auth": "credentials",
+    "timeout_seconds": 1200
   },
   {
     "id": "report.baseline.create",
     "title": "Complete a baseline report",
-    "summary": "The baseline sections are filled, checked and completed.",
+    "summary": "Choose a client and project, then auto-generate inputs or enter certification details and complete its baseline.",
     "area": "Reports",
-    "class": "tests.ManageReportsTest",
-    "method": "Baseline_Report",
+    "class": "tests.ReportActionsTest",
+    "method": "completeBaseline",
     "invocations": 1,
     "aliases": [
       "Complete a baseline report"
     ],
-    "verifies": "The baseline sections are filled, checked and completed.",
-    "fixture": "Uses the selected Grants account.",
+    "verifies": "The selected project’s baseline is submitted and its download was verified.",
+    "fixture": "Choose a client and project in Grants QA. The action works only on that selected project.",
     "assertion": "Complete a baseline report",
-    "auth": "session",
-    "manual": "Use the full Grants reporting workflow. It creates and passes the project fixture to this method."
+    "auth": "credentials",
+    "timeout_seconds": 1200
+  },
+  {
+    "id": "report.technical.create",
+    "title": "Complete semiannual technical report",
+    "summary": "Choose a client, project, and technical reporting period, then fill, submit, and download its semiannual technical report.",
+    "area": "Reports",
+    "class": "tests.ReportActionsTest",
+    "method": "completeSemiannual",
+    "invocations": 1,
+    "aliases": [
+      "Complete semiannual technical report",
+      "Complete a semiannual technical report",
+      "Semiannual technical report",
+      "Semi-annual technical report"
+    ],
+    "verifies": "The selected semiannual technical report was submitted and its download was verified.",
+    "fixture": "Choose a client and project in Grants QA. The action works only on that selected project.",
+    "assertion": "The selected semiannual technical report could not be completed.",
+    "auth": "credentials",
+    "timeout_seconds": 1200
+  },
+  {
+    "id": "report.financial.create",
+    "title": "Complete semiannual financial report",
+    "summary": "Choose a client, project, and financial reporting period, then fill, submit, and download its semiannual financial report.",
+    "area": "Reports",
+    "class": "tests.ReportActionsTest",
+    "method": "completeSemiannual",
+    "invocations": 1,
+    "aliases": [
+      "Complete semiannual financial report",
+      "Complete a semiannual financial report",
+      "Semiannual financial report",
+      "Semi-annual financial report"
+    ],
+    "verifies": "The selected semiannual financial report was submitted and its download was verified.",
+    "fixture": "Choose a client and project in Grants QA. The action works only on that selected project.",
+    "assertion": "The selected semiannual financial report could not be completed.",
+    "auth": "credentials",
+    "timeout_seconds": 1200
   },
   {
     "id": "report.semiannual.create",
     "title": "Complete semiannual reports",
-    "summary": "The technical and financial reports cover the expected periods.",
+    "summary": "Choose a client, project, technical or financial report, and reporting period; then fill and complete it.",
     "area": "Reports",
-    "class": "tests.ManageReportsTest",
-    "method": "Semi_annual_report",
+    "class": "tests.ReportActionsTest",
+    "method": "completeSemiannual",
     "invocations": 1,
     "aliases": [
       "Complete semiannual reports"
     ],
-    "verifies": "The technical and financial reports cover the expected periods.",
-    "fixture": "Uses the selected Grants account.",
+    "verifies": "The selected semiannual report was submitted and its download was verified.",
+    "fixture": "Choose a client and project in Grants QA. The action works only on that selected project.",
     "assertion": "Complete semiannual reports",
-    "auth": "session",
-    "manual": "Use the full Grants reporting workflow. It prepares the baseline and report state first."
+    "auth": "credentials",
+    "timeout_seconds": 1200,
+    "listed": false
   },
   {
     "id": "report.annual.draft",
     "title": "Create annual report drafts",
-    "summary": "The annual and final draft steps run for the project’s dates.",
+    "summary": "Choose a client, project, and annual reporting period, then fill and save its draft.",
     "area": "Reports",
-    "class": "tests.ManageReportsTest",
-    "method": "annualReportDraft",
+    "class": "tests.ReportActionsTest",
+    "method": "draftAnnual",
     "invocations": 1,
     "aliases": [
       "Create annual report drafts"
     ],
-    "verifies": "The annual and final draft steps run for the project’s dates.",
-    "fixture": "Uses the selected Grants account.",
+    "verifies": "The selected annual report draft was filled and saved.",
+    "fixture": "Choose a client and project in Grants QA. The action works only on that selected project.",
     "assertion": "Create annual report drafts",
-    "auth": "session",
-    "manual": "Use the full Grants reporting workflow. The draft method reuses the earlier report state."
+    "auth": "credentials",
+    "timeout_seconds": 1200
   },
   {
     "id": "report.upload.attachment",
     "title": "Upload and replace an SF-424C file",
     "summary": "The attachment is uploaded, replaced, downloaded, and removed.",
     "area": "Reports",
-    "class": "tests.ManageReportsTest",
-    "method": "uploadSF_424C",
+    "class": "tests.ReportActionsTest",
+    "method": "checkAttachment",
     "invocations": 1,
     "aliases": [
       "Upload and replace an SF-424C file"
     ],
     "verifies": "The attachment is uploaded, replaced, downloaded, and removed.",
-    "fixture": "Uses the selected Grants account.",
+    "fixture": "Choose a client and project in Grants QA. The action works only on that selected project.",
     "assertion": "Upload and replace an SF-424C file",
-    "auth": "session",
-    "manual": "This original case needs a specific project and two SF-424C files from local paths. Run it with those fixtures in Grants-Automation."
+    "auth": "credentials",
+    "timeout_seconds": 1200
   },
   {
     "id": "project.client.switch",
@@ -1000,7 +1076,7 @@
     "verifies": "The legacy test changes the selected client.",
     "fixture": "Uses the selected Grants account.",
     "assertion": "Switch between project clients",
-    "auth": "session",
+    "auth": "credentials",
     "manual": "This method has its TestNG annotation commented out in the checkout."
   }
 ]

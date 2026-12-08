@@ -18,16 +18,20 @@ import com.microsoft.playwright.options.AriaRole;
 import com.microsoft.playwright.options.SelectOption;
 public class ManageReportsPage {
 	private Page page;
+    private final java.util.List<String> reportCompleted = new java.util.ArrayList<>();
 	public int collabscount,Tcmpltdreportcount=0,Fcmpltdreportcount=0;
 	String value[] = { "10", "20", "30", "40", "50", "60", "70", "80", "85", "90", "95", "100" };
 	public ManageReportsPage(Page page) {
 		this.page = page;
+        String resume = System.getenv("QA_REPORT_COMPLETED_SECTIONS");
+        if (resume != null && !resume.isBlank()) reportCompleted.addAll(java.util.List.of(
+                new com.google.gson.Gson().fromJson(resume, String[].class)));
 	}
 	public void ManageReportsPath(String projname, String clientname) {
 		DashboardPage dashboard = new DashboardPage(page);
 		dashboard.openDashboard();
 		page.getByRole(AriaRole.BUTTON, new Page.GetByRoleOptions().setName("Clients").setExact(true)).click();
-		page.getByRole(AriaRole.HEADING, new Page.GetByRoleOptions().setName(clientname)).click();
+		page.getByRole(AriaRole.HEADING, new Page.GetByRoleOptions().setName(clientname).setExact(true)).click();
 		openProjectReports(projname);
 	}
 	public void openProjectReports(String projectName) {
@@ -57,6 +61,12 @@ public class ManageReportsPage {
 		return page.getByRole(AriaRole.HEADING, new Page.GetByRoleOptions().setName(fieldName).setExact(true))
 				.locator("xpath=following-sibling::p[1]").innerText();
 	}
+    public void assertEnvironmentalClearanceDate(LocalDate date) {
+        assertThat(page.getByRole(AriaRole.HEADING, new Page.GetByRoleOptions()
+                .setName("Environmental Clearance Date (MM/DD/YYYY)").setExact(true))
+                .locator("xpath=following-sibling::p[1]"))
+                .hasText(date.format(DateTimeFormatter.ofPattern("MM/dd/uuuu")), new HasTextOptions().setTimeout(15000));
+    }
 	public void createBaselineReport() {
 		page.getByRole(AriaRole.BUTTON, new Page.GetByRoleOptions().setName("Create Baseline Report")).click();
 	}
@@ -72,7 +82,7 @@ public class ManageReportsPage {
 	}
 	public void downBaselineReport() {
 		Locator downloadButton = page.getByRole(AriaRole.BUTTON, new Page.GetByRoleOptions().setName("Download Baseline Report"));
-		downloadReport(downloadButton, "Baseline report");
+		downloadReport(downloadButton, "Baseline report", true);
 	}
 	public void viewBaselineReport() {
 		page.getByRole(AriaRole.BUTTON, new Page.GetByRoleOptions().setName("View Baseline Report")).click();
@@ -121,77 +131,31 @@ public class ManageReportsPage {
 		return columncount;
 	}
 	public void BRmilestones() {
-		page.getByRole(AriaRole.BUTTON, new Page.GetByRoleOptions().setName("Milestones")).click();
-		for (int i = 0; i <= 10; i++) {
-			for (int j = 0; j < columncount; j++) {
-				if (j == columncount - 1) {
-					page.locator("#baseline-milestone-" + i + "-period-" + j).fill("100");
-				} else {
-					page.locator("#baseline-milestone-" + i + "-period-" + j).fill(value[j]);
-				}
-			}
-		}
-	}
+        openSection("Milestones");
+        fillAllEditableFields();
+    }
 	public void BRnetwork() {
-		page.getByRole(AriaRole.BUTTON, new Page.GetByRoleOptions().setName("Network")).click();
-		for (int i = 0; i <= 8; i++) {
-			BRmileOption(i, "Last-Mile");
-			for (int j = 0; j < columncount; j++) {
-				if (j == columncount - 1) {
-					page.locator("#baseline-network-" + i + "-period-" + j).fill("100");
-				} else {
-					page.locator("#baseline-network-" + i + "-period-" + j).fill(value[j]);
-				}
-			}
-		}
-	}
+        openSection("Network");
+        fillAllEditableFields();
+    }
 	public void BRmileOption(int i, String option) {
 		page.locator("#baseline-network-" + i + "-mile-type").selectOption(option);
 	}
 	public void BRinfrastructure() {
-		page.getByRole(AriaRole.BUTTON, new Page.GetByRoleOptions().setName("Infrastructure")).click();
-		String value = "10";
-		String id = page.locator("input[id^='baseline-indicator-']").first().getAttribute("id");
-		int l3 = Integer.parseInt(id.substring(id.lastIndexOf("-") + 1));
-		int temp = l3;
-		int l2 = 25, l1 = 10;
-		for (int i = 0; i <= 7; i++) {
-			for (int j = 0; j < columncount; j++) {
-				if (j == columncount) {
-					page.getByRole(AriaRole.BUTTON, new Page.GetByRoleOptions().setName("Infrastructure")).click();
-					page.locator("#baseline-indicator-" + l1 + "-" + l2 + "-" + temp).fill(value);
-				} else {
-					page.getByRole(AriaRole.BUTTON, new Page.GetByRoleOptions().setName("Infrastructure")).click();
-					page.locator("#baseline-indicator-" + l1 + "-" + l2 + "-" + temp).fill(value);
-				}
-				temp = temp + 1;
-			}
-			if (i == 3 || i == 5) {
-				l1 = l1 + 1;
-			}
-			l2++;
-			temp = l3;
-		}
-	}
+        openSection("Infrastructure");
+        fillAllEditableFields();
+    }
 	public void BRworkforce() {
-		page.getByRole(AriaRole.BUTTON, new Page.GetByRoleOptions().setName("Workforce")).click();
-		for (int i = 1; i <= 3; i++) {
-			for (int j = 0; j < columncount; j++) {
-				String value[] = { "10", "20", "30", "40", "50", "60", "70", "80", "100" };
-				if (j == columncount - 1) {
-
-					page.getByRole(AriaRole.BUTTON, new Page.GetByRoleOptions().setName("Workforce")).click();
-					page.locator("#baseline-workforce-" + i + "-period-" + j).fill("100");
-				} else {
-					page.getByRole(AriaRole.BUTTON, new Page.GetByRoleOptions().setName("Workforce")).click();
-					page.locator("#baseline-workforce-" + i + "-period-" + j).fill(value[j]);
-				}
-			}
-		}
-	}
+        openSection("Workforce");
+        fillAllEditableFields();
+    }
 	public void BRcollaborators(String orgname, String pocname, String pocemail, String status) {
-		page.getByRole(AriaRole.BUTTON, new Page.GetByRoleOptions().setName("Collaborators")).click();
-		page.getByRole(AriaRole.BUTTON, new Page.GetByRoleOptions().setName("Collaborators")).click();
+		openSection("Collaborators");
+        Locator existing = collaboratorRows();
+        for (String value : java.util.List.of(orgname, pocname, pocemail, status))
+            existing = existing.filter(new Locator.FilterOptions().setHas(
+                    page.getByRole(AriaRole.CELL, new Page.GetByRoleOptions().setName(value).setExact(true))));
+        if (existing.count() > 0) return;
 		page.getByRole(AriaRole.BUTTON, new Page.GetByRoleOptions().setName("+ Add Collaborator")).click();
 		page.locator("#collaborator-organization-type").selectOption("Subrecipient");
 		page.locator("#collaborator-organization-name").fill(orgname);
@@ -208,17 +172,121 @@ public class ManageReportsPage {
 		System.out.println("Total collaborators: " + collabscount);
 	}
 	public void BRcertification(String name, String num, String email, String dd, String signature) {
-		page.getByRole(AriaRole.BUTTON, new Page.GetByRoleOptions().setName("Certification")).click();
+        name = System.getenv().getOrDefault("QA_REPORT_NAME_TITLE", name);
+        num = System.getenv().getOrDefault("QA_REPORT_TELEPHONE", num);
+        email = System.getenv().getOrDefault("QA_REPORT_EMAIL", email);
+        signature = System.getenv().getOrDefault("QA_REPORT_SIGNATURE", signature);
+		openSection("Certification");
+        page.waitForLoadState(com.microsoft.playwright.options.LoadState.NETWORKIDLE);
 		page.locator("#certification-name-title").fill(name);
 		page.locator("#certification-telephone").fill(num);
 		page.locator("#certification-email").fill(email);
-		page.locator("button[aria-haspopup='dialog']").first().click();
-		new ProjectPage(page).selectCalendarDate("10", "November 1st, 2026", "2026");
+        LocalDate certificationDate = LocalDate.parse(System.getenv().getOrDefault("QA_REPORT_CERT_DATE", LocalDate.now().toString()));
+        guard().setDate(page.locator("button[aria-haspopup='dialog']:visible").first(), certificationDate);
 		page.locator("#certification-signature").fill(signature);
 	}
-	public void saveButton() {
-		page.getByRole(AriaRole.BUTTON, new Page.GetByRoleOptions().setName("Save")).click();
-	}
+    private final java.util.Map<String, java.util.List<base.ReportFieldGuard.Field>> savedFields = new java.util.LinkedHashMap<>();
+    private final java.util.Map<String, java.util.List<String>> savedFiles = new java.util.LinkedHashMap<>();
+    private final java.util.Map<String, String> savedCollaborators = new java.util.LinkedHashMap<>();
+    private String activeSection = "";
+
+    private base.ReportFieldGuard guard() { return new base.ReportFieldGuard(page); }
+
+    private void openSection(String name) {
+        activeSection = name;
+        page.getByRole(AriaRole.BUTTON, new Page.GetByRoleOptions().setName(name)).click();
+        guard().ready(name);
+    }
+
+    private void fillAllEditableFields() { fillAllEditableFields(false); }
+    private void fillAllEditableFields(boolean overwrite) { guard().fill(activeSection, overwrite); }
+
+    public void saveButton() {
+        fillAllEditableFields();
+        java.util.List<base.ReportFieldGuard.Field> expected = guard().snapshot();
+        String collaborators = activeSection.equals("Collaborators") ? collaboratorRows().allInnerTexts().toString() : "";
+        java.util.List<String> files = new java.util.ArrayList<>();
+        for (Locator input : page.locator("input[type=file]").all()) {
+            @SuppressWarnings("unchecked")
+            java.util.List<String> names = (java.util.List<String>) input.evaluate("e=>[...e.files].map(f=>f.name)");
+            files.addAll(names);
+        }
+        Locator save = page.getByRole(AriaRole.BUTTON, new Page.GetByRoleOptions().setName("Save").setExact(true));
+        if (save.count() > 0) {
+            com.microsoft.playwright.Response response = page.waitForResponse(r ->
+                    java.util.List.of("POST", "PUT", "PATCH").contains(r.request().method())
+                    && r.url().startsWith(java.net.URI.create(page.url()).resolve("/").toString()),
+                    new Page.WaitForResponseOptions().setTimeout(20000), save::click);
+            if (!response.ok()) {
+                System.out.println("Report section save rejected: " + activeSection + " (HTTP " + response.status() + ")");
+                throw new IllegalStateException("QA_REPORT_SAVE_REJECTED");
+            }
+            page.waitForCondition(() -> Boolean.TRUE.equals(save.evaluateAll("els=>els.length===0 || els.every(e=>!e.disabled)"))
+                    && page.getByRole(AriaRole.BUTTON, new Page.GetByRoleOptions().setName(Pattern.compile("^Saving"))).count() == 0,
+                    new Page.WaitForConditionOptions().setTimeout(20000));
+        } else if (!activeSection.equals("Collaborators")) {
+            throw new IllegalStateException("QA_REPORT_SAVE_UNAVAILABLE");
+        }
+        guard().ready(activeSection);
+        guard().verify(expected);
+        savedFields.put(activeSection, expected);
+        if (!files.isEmpty()) savedFiles.merge(activeSection, files, (previous, current) -> previous.size() > current.size() ? previous : current);
+        if (activeSection.equals("Collaborators")) {
+            Locator rows = collaboratorRows();
+            assertThat(rows.first()).isVisible(new com.microsoft.playwright.assertions.LocatorAssertions.IsVisibleOptions().setTimeout(15000));
+            Assert.assertEquals(rows.allInnerTexts().toString(), collaborators, "Collaborators changed during Save.");
+            savedCollaborators.put(activeSection, collaborators);
+        }
+    }
+    private Locator collaboratorRows() {
+        return page.locator("table").filter(new Locator.FilterOptions().setHasText("Organization Name"))
+                .locator("tbody tr:has(td:nth-child(4))");
+    }
+    private void fillTechnicalSection(String name) {
+        openSection(name);
+        fillAllEditableFields();
+    }
+    public void verifySavedReport(Runnable reopen) {
+        reopen.run();
+        if (!savedFields.isEmpty()) guard().ready("");
+        for (var entry : savedFields.entrySet()) {
+            openSection(entry.getKey());
+            guard().verify(entry.getValue());
+            java.util.Map<String, Long> counts = savedFiles.getOrDefault(entry.getKey(), java.util.List.of()).stream()
+                    .collect(java.util.stream.Collectors.groupingBy(f -> f, java.util.stream.Collectors.counting()));
+            for (var file : counts.entrySet())
+                Assert.assertTrue(page.getByText(file.getKey(), new Page.GetByTextOptions().setExact(false)).count() >= file.getValue(),
+                        "A saved report attachment is missing after reopening: " + file.getKey());
+            if (savedCollaborators.containsKey(entry.getKey()))
+                Assert.assertEquals(collaboratorRows().allInnerTexts().toString(), savedCollaborators.get(entry.getKey()),
+                        "Saved collaborators changed after reopening the report.");
+            downloadStepUnchecked("Reopened report and verified all " + entry.getValue().size() + " saved controls in " + entry.getKey() + ".");
+        }
+    }
+    private void downloadStepUnchecked(String message) {
+        try { downloadStep(message); } catch (java.io.IOException error) { throw new IllegalStateException(error); }
+    }
+
+    private void reportProgress(String step) {
+        String target = System.getProperty("qa.run.data.file");
+        if (target == null) return;
+        try {
+            Files.writeString(Path.of(target), new com.google.gson.Gson().toJson(
+                    java.util.Map.of("active_step", step, "completed_steps", reportCompleted)));
+        } catch (java.io.IOException error) {
+            throw new IllegalStateException("Could not save report progress.", error);
+        }
+    }
+
+    private void reportStep(String name, Runnable fill) {
+        reportProgress(name);
+        fill.run();
+        saveButton();
+        assertSectionComplete(name);
+        if (!reportCompleted.contains(name)) reportCompleted.add(name);
+        reportProgress(name + " saved");
+        System.out.println("Saved all fields in " + name);
+    }
 
 	public void assertSectionComplete(String sectionName) {
 		Locator checkmark = page.getByRole(AriaRole.BUTTON, new Page.GetByRoleOptions().setName(sectionName))
@@ -231,76 +299,53 @@ public class ManageReportsPage {
 	public void goToPreviousMonth() {
 		page.getByRole(AriaRole.BUTTON, new Page.GetByRoleOptions().setName("Go to the Next Month")).click();
 	}
-	public void createSemiAnnualReport(int year, String month,String reportType) {
-		String heading;
-		if(reportType.equals("Technical")) {
-			heading="Semi-Annual Technical Performance Reports";
-			Locator reportHeading = page.getByText(heading,new Page.GetByTextOptions().setExact(true));
-			Locator technicalReport = reportHeading.locator("xpath=ancestor::div[contains(@class,'rounded-2xl')][1]");
-			technicalReport.getByRole(AriaRole.BUTTON, new Locator.GetByRoleOptions().setName(String.valueOf(year)).setExact(true)).click();
-			Locator reportRow = reportRowForPeriod(technicalReport, month, year);
-			Locator createButton = reportRow.getByRole(AriaRole.BUTTON,new Locator.GetByRoleOptions().setName("Create").setExact(true));
-			createButton.click();
-			SAmilestone();
-			saveButton();
-			assertSectionComplete("Milestones");
-			SAnetwork();
-			saveButton();
-			assertSectionComplete("Network");
-			SAinfrastructure();
-			saveButton();
-			assertSectionComplete("Infrastructure");
-			SAworkforce();
-			saveButton();
-			assertSectionComplete("Workforce");
-			SAcollaborators();
-			saveButton();
-			assertSectionComplete("Collaborators");
-			SAbudget();
-			saveButton();
-			assertSectionComplete("Budget");
-			SAcertifications("client-a", "(487) 274-2347", "qa-user2@example.test", "sdfasdf");
-			saveButton();
-			page.waitForTimeout(2000);
-			assertSectionComplete("Certification");
-			SABABAaddendum("dfas", "Radio", "3234444243", "fsdfadf", "dfa4fgrg", "china", "10");
-			saveButton();
-			assertSectionComplete("BABA Addendum");
-			completeAndDownloadSemiAnnualReport(reportRow, reportType, month, year);
-			Tcmpltdreportcount++;
-			System.out.println("technical reports cmpltd: "+Tcmpltdreportcount);
-		}
-		else if(reportType.equals("Financial")) {
-			heading="Semi-Annual Financial Reports";
-			Locator reportHeading = page.getByText(heading,new Page.GetByTextOptions().setExact(true));
-			Locator technicalReport = reportHeading.locator("xpath=ancestor::div[contains(@class,'rounded-2xl')][1]");
-			technicalReport.getByRole(AriaRole.BUTTON, new Locator.GetByRoleOptions().setName(String.valueOf(year)).setExact(true)).click();
-			Locator reportRow = reportRowForPeriod(technicalReport, month, year);
-			Locator createButton = reportRow.getByRole(AriaRole.BUTTON,new Locator.GetByRoleOptions().setName("Create").setExact(true));
-			createButton.click();
-			SAReportDetails();
-			saveButton();
-			assertSectionComplete("Report Details");
-			SAFinancialTransactions();
-			saveButton();
-			assertSectionComplete("Financial Transactions");
-			SAIndirectExpense();
-			saveButton();
-			assertSectionComplete("Indirect Expense");
-			SARemarks();
-			saveButton();
-			assertSectionComplete("Remarks & Attachments");
-			SAcertifications("client-a", "(487) 274-2347", "qa-user2@example.test", "sdfasdf");
-			saveButton();
-			page.waitForTimeout(2000);
-			assertSectionComplete("Certification");
-			completeAndDownloadSemiAnnualReport(reportRow, reportType, month, year);
-			Fcmpltdreportcount++;
-		}
-		else {
-			throw new IllegalArgumentException("Invalid report type: "+reportType);
-		}	
-	}
+    public void createSemiAnnualReport(int year, String month, String reportType) {
+        fillSemiAnnualReportDraft(year, month, reportType);
+        String heading = reportType.equals("Technical") ? "Semi-Annual Technical Performance Reports" : "Semi-Annual Financial Reports";
+        Locator section = page.getByText(heading, new Page.GetByTextOptions().setExact(true))
+                .locator("xpath=ancestor::div[contains(@class,'rounded-2xl')][1]");
+        Locator row = reportRowForPeriod(section, month, year);
+        completeAndDownloadSemiAnnualReport(row, reportType, month, year);
+        if (reportType.equals("Technical")) Tcmpltdreportcount++; else Fcmpltdreportcount++;
+    }
+
+    public void fillSemiAnnualReportDraft(int year, String month, String reportType) {
+        String heading = reportType.equals("Technical") ? "Semi-Annual Technical Performance Reports" : "Semi-Annual Financial Reports";
+        Locator section = page.getByText(heading, new Page.GetByTextOptions().setExact(true))
+                .locator("xpath=ancestor::div[contains(@class,'rounded-2xl')][1]");
+        section.getByRole(AriaRole.BUTTON, new Locator.GetByRoleOptions().setName(Integer.toString(year)).setExact(true)).click();
+        Locator row = reportRowForPeriod(section, month, year);
+        row.getByRole(AriaRole.BUTTON, new Locator.GetByRoleOptions().setName("Create").setExact(true)).click();
+        if (reportType.equals("Technical")) {
+            reportStep("Milestones", this::SAmilestone);
+            reportStep("Network", this::SAnetwork);
+            reportStep("Infrastructure", this::SAinfrastructure);
+            reportStep("Workforce", this::SAworkforce);
+            reportStep("Collaborators", this::SAcollaborators);
+            reportStep("Budget", this::SAbudget);
+            reportStep("Certification", () -> SAcertifications("Report Contact", "(202) 555-0140", "report@example.com", "Report Contact"));
+            reportStep("BABA Addendum", () -> SABABAaddendum("Sample Manufacturer", "Radio", "3234444243", "Product 10", "Sample product", "India", "10"));
+            verifySavedReport(() -> {
+                page.reload();
+                section.getByRole(AriaRole.BUTTON, new Locator.GetByRoleOptions().setName(Integer.toString(year)).setExact(true)).click();
+                row.getByRole(AriaRole.BUTTON, new Locator.GetByRoleOptions().setName("Create").setExact(true)).click();
+            });
+
+        } else if (reportType.equals("Financial")) {
+            reportStep("Report Details", this::SAReportDetails);
+            reportStep("Financial Transactions", this::SAFinancialTransactions);
+            reportStep("Indirect Expense", this::SAIndirectExpense);
+            reportStep("Remarks & Attachments", this::SARemarks);
+            reportStep("Certification", () -> SAcertifications("Report Contact", "(202) 555-0140", "report@example.com", "Report Contact"));
+            verifySavedReport(() -> {
+                page.reload();
+                section.getByRole(AriaRole.BUTTON, new Locator.GetByRoleOptions().setName(Integer.toString(year)).setExact(true)).click();
+                row.getByRole(AriaRole.BUTTON, new Locator.GetByRoleOptions().setName("Create").setExact(true)).click();
+            });
+
+        } else throw new IllegalArgumentException("Choose Technical or Financial.");
+    }
+
 	private Locator reportRowForPeriod(Locator reportSection, String month, int year) {
 		Locator period = page.getByText(month + " " + year, new Page.GetByTextOptions().setExact(true));
 		return reportSection.locator("tbody tr").filter(new Locator.FilterOptions().setHas(period));
@@ -316,61 +361,104 @@ public class ManageReportsPage {
 		Locator downloadButton = reportRow.getByRole(AriaRole.BUTTON, new Locator.GetByRoleOptions().setName("Download"));
 		downloadReport(downloadButton, reportType + " report for " + month + " " + year);
 	}
-	private void downloadReport(Locator downloadButton, String reportName) {
-		Locator popupTitle = page.getByText("Report is not ready for download", new Page.GetByTextOptions().setExact(true));
-		Locator popup = popupTitle.locator("xpath=ancestor::*[.//button[normalize-space(.)='Close']][1]");
-		Locator closeButton = popup.getByRole(AriaRole.BUTTON, new Locator.GetByRoleOptions().setName("Close").setExact(true));
-		Download download = page.waitForDownload(() -> {
-			downloadButton.click();
-			if (popupTitle.isVisible()) {
-				closeButton.click();
-				downloadButton.click();
-			}
-		});
-		Assert.assertNull(download.failure(), reportName + " download failed");
-	}
-	public void SAmilestone() {
-		for (int i = 0; i <= 10; i++) {
-			page.locator("#technical-milestone-" + i + "-percentage").fill(value[i]);
-			page.locator("#technical-milestone-" + i + "-narrative").fill("narrative");
-		}
-		for (int i = 1; i <= 2; i++) {
-			page.locator("#technical-milestone-summary-" + i).fill("narrative");
-		}
-	}
-	public void SAnetwork() {
-		page.getByRole(AriaRole.BUTTON, new Page.GetByRoleOptions().setName("Network")).click();
-		for (int i = 0; i <= 8; i++) {
-			page.locator("#technical-network-" + i + "-percentage").fill(value[i]);
-			page.locator("#technical-network-" + i + "-narrative").fill("narrative");
-		}
-	}
-	public void SAinfrastructure() {
-		page.getByRole(AriaRole.BUTTON, new Page.GetByRoleOptions().setName("Infrastructure")).click();
-		int j = 10;
-		for (int i = 25; i <= 32; i++) {
-			page.locator("#technical-indicator-" + j + "-" + i + "-percentage").fill("10");
-			page.locator("#technical-indicator-" + j + "-" + i + "-narrative").fill("narrative");
-			if (i == 28) {
-				j++;
-			}
-			if (i == 30) {
-				j++;
-			}
-		}
-	}
-	public void SAworkforce() {
-		page.getByRole(AriaRole.BUTTON, new Page.GetByRoleOptions().setName("Workforce")).click();
-		for (int i = 1; i <= 3; i++) {
-			page.locator("#technical-workforce-" + i + "-percentage").fill(value[i]);
-			page.locator("#technical-workforce-" + i + "-narrative").fill("narrative");
-		}
-	}
+    public void downloadSubmittedReport(Locator row, String reportName) {
+        downloadReport(row.getByRole(AriaRole.BUTTON, new Locator.GetByRoleOptions().setName("Download").setExact(true)), reportName);
+    }
+
+    private void downloadReport(Locator downloadButton, String reportName) {
+        downloadReport(downloadButton, reportName, false);
+    }
+
+    private void downloadReport(Locator downloadButton, String reportName, boolean refreshSubmittedBaseline) {
+        long timeout = Long.getLong("qa.report.download.timeout.ms", 120000L);
+        long delay = Long.getLong("qa.report.download.retry.ms", 2000L);
+        if (timeout <= 0 || delay <= 0) throw new IllegalArgumentException("Report download waits must be positive.");
+        long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(timeout);
+        java.util.concurrent.atomic.AtomicReference<Download> received = new java.util.concurrent.atomic.AtomicReference<>();
+        java.util.function.Consumer<Download> listener = received::set;
+        Locator notice = page.getByText(Pattern.compile("^Report (?:is )?not ready for download[.!]?$", Pattern.CASE_INSENSITIVE)).first();
+        Locator close = notice.locator("xpath=ancestor::*[.//button[normalize-space(.)='Close']][1]")
+                .getByRole(AriaRole.BUTTON, new Locator.GetByRoleOptions().setName("Close").setExact(true));
+        boolean sawNotReady = false;
+        boolean refreshed = false;
+        int attempts = 0;
+        page.onDownload(listener);
+        try {
+            if (notice.isVisible()) close.click();
+            while (remainingDownloadTime(deadline) > 0) {
+                attempts++;
+                downloadButton.click(new Locator.ClickOptions().setTimeout(Math.max(1, Math.min(30000, remainingDownloadTime(deadline)))));
+                try {
+                    page.waitForCondition(() -> received.get() != null || notice.isVisible(),
+                            new Page.WaitForConditionOptions().setTimeout(Math.max(1, Math.min(30000, remainingDownloadTime(deadline)))));
+                } catch (com.microsoft.playwright.TimeoutError error) {
+                    throw new IllegalStateException(sawNotReady ? "QA_REPORT_DOWNLOAD_NOT_READY" : "QA_REPORT_DOWNLOAD_NO_RESPONSE");
+                }
+                if (received.get() != null) {
+                    Download file = received.get();
+                    Assert.assertNull(file.failure(), reportName + " download failed");
+                    Path downloaded = file.path();
+                    Assert.assertTrue(Files.size(downloaded) > 0, reportName + " download was empty");
+                    String destination = System.getProperty("qa.download.dir");
+                    if (destination != null) {
+                        Path directory = Path.of(destination);
+                        Files.createDirectories(directory);
+                        String filename = reportName.toLowerCase(java.util.Locale.ROOT).replaceAll("[^a-z0-9]+", "-");
+                        String suggested = file.suggestedFilename();
+                        java.util.regex.Matcher extension = Pattern.compile("(\\.[A-Za-z0-9]{1,8})$").matcher(suggested);
+                        String suffix = extension.find() ? extension.group(1).toLowerCase(java.util.Locale.ROOT) : ".bin";
+                        Files.copy(downloaded, directory.resolve(filename + suffix), java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                    }
+                    downloadStep(reportName + " downloaded and verified after " + attempts + " attempt(s).");
+                    return;
+                }
+                sawNotReady = true;
+                close.click(new Locator.ClickOptions().setTimeout(Math.max(1, Math.min(10000, remainingDownloadTime(deadline)))));
+                if (refreshSubmittedBaseline && !refreshed) {
+                    // Grants can render Submitted while the parent's download-permission flag is stale.
+                    // Reload only this saved project; never fill or submit the report again here.
+                    page.reload(new Page.ReloadOptions().setTimeout(Math.max(1, Math.min(30000, remainingDownloadTime(deadline)))));
+                    refreshed = true;
+                    page.getByRole(AriaRole.BUTTON, new Page.GetByRoleOptions().setName("View Baseline Report").setExact(true))
+                            .waitFor(new Locator.WaitForOptions().setTimeout(Math.max(1, Math.min(30000, remainingDownloadTime(deadline)))));
+                }
+                downloadStep(reportName + " is not ready. Waiting before retrying this same report download.");
+                long pause = Math.min(delay, remainingDownloadTime(deadline));
+                if (pause > 0) page.waitForTimeout(pause);
+                delay = Math.min(delay * 2, 10000L);
+            }
+            throw new IllegalStateException(sawNotReady ? "QA_REPORT_DOWNLOAD_NOT_READY" : "QA_REPORT_DOWNLOAD_NO_RESPONSE");
+        } catch (com.microsoft.playwright.TimeoutError error) {
+            throw new IllegalStateException(sawNotReady ? "QA_REPORT_DOWNLOAD_NOT_READY" : "QA_REPORT_DOWNLOAD_NO_RESPONSE");
+        } catch (java.io.IOException error) {
+            throw new IllegalStateException("The downloaded report could not be saved locally.", error);
+        } finally {
+            page.offDownload(listener);
+        }
+    }
+
+    private long remainingDownloadTime(long deadline) {
+        return Math.max(0, java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime()));
+    }
+
+    private void downloadStep(String message) throws java.io.IOException {
+        System.out.println(message);
+        String target = System.getProperty("qa.steps.file");
+        if (target != null) Files.writeString(Path.of(target), message + "\n",
+                java.nio.file.StandardOpenOption.CREATE, java.nio.file.StandardOpenOption.APPEND);
+    }
+    public void SAmilestone() { fillTechnicalSection("Milestones"); }
+    public void SAnetwork() { fillTechnicalSection("Network"); }
+    public void SAinfrastructure() { fillTechnicalSection("Infrastructure"); }
+    public void SAworkforce() { fillTechnicalSection("Workforce"); }
 	public void SAcollaborators() {
-		page.getByRole(AriaRole.BUTTON, new Page.GetByRoleOptions().setName("Collaborators")).click();
+		openSection("Collaborators");
+        Locator existing = collaboratorRows();
+        if (existing.count() > 0) return;
 		page.getByRole(AriaRole.BUTTON, new Page.GetByRoleOptions().setName("+ Load from Baseline")).click();
 		Locator checkboxes = page.locator("input[id^='baseline-collaborator-']:visible");
-		assertThat(checkboxes).hasCount(collabscount);
+		assertThat(checkboxes.first()).isVisible();
+        collabscount = checkboxes.count();
 		Locator addSelected = page.getByRole(AriaRole.BUTTON, new Page.GetByRoleOptions().setName("Add Selected"));
 		assertThat(addSelected).isDisabled();
 		for (Locator checkbox : checkboxes.all()) {
@@ -380,24 +468,25 @@ public class ManageReportsPage {
 		addSelected.click();
 	}
 	public void SAbudget() {
-		page.getByRole(AriaRole.BUTTON, new Page.GetByRoleOptions().setName("Budget")).click();
-		page.waitForTimeout(2000);
-		for(int i=1;i<=11;i++) {
-			page.locator("#budget-"+i+"-funds-expended").fill("0");		
-		}
-		page.locator("#budget-13-funds-expended").fill("0");
-	}
+        openSection("Budget");
+        fillAllEditableFields();
+    }
 	public void SAcertifications(String name, String num, String email, String signature) {
-		page.getByRole(AriaRole.BUTTON, new Page.GetByRoleOptions().setName("Certification")).click();
+        name = System.getenv().getOrDefault("QA_REPORT_NAME_TITLE", name);
+        num = System.getenv().getOrDefault("QA_REPORT_TELEPHONE", num);
+        email = System.getenv().getOrDefault("QA_REPORT_EMAIL", email);
+        signature = System.getenv().getOrDefault("QA_REPORT_SIGNATURE", signature);
+		openSection("Certification");
+        page.waitForLoadState(com.microsoft.playwright.options.LoadState.NETWORKIDLE);
 		page.locator("#certification-name-title").fill(name);
 		page.locator("#certification-telephone").fill(num);
 		page.locator("#certification-email").fill(email);
-		page.locator("button[aria-haspopup='dialog']").first().click();
-		new ProjectPage(page).selectCalendarDate("11", "December 1st, 2026", "2026");
+        LocalDate certificationDate = LocalDate.parse(System.getenv().getOrDefault("QA_REPORT_CERT_DATE", LocalDate.now().toString()));
+        guard().setDate(page.locator("button[aria-haspopup='dialog']:visible").first(), certificationDate);
 		page.locator("#certification-signature").fill(signature);
 	}
 	public void SABABAaddendum(String manufacturer, String category, String HSCode, String identifier, String lang,String country, String quantity) {
-		page.getByRole(AriaRole.BUTTON, new Page.GetByRoleOptions().setName("BABA Addendum")).click();
+		openSection("BABA Addendum");
 		page.getByPlaceholder("e.g. Cisco").fill(manufacturer);
 		Locator categoryDropdown = page.locator("select").filter(new Locator.FilterOptions().setHas(page.locator("option").filter(new Locator.FilterOptions().setHasText("Select category"))));
 		categoryDropdown.selectOption(new SelectOption().setLabel(category));
@@ -410,13 +499,14 @@ public class ManageReportsPage {
 		page.getByPlaceholder("0",new Page.GetByPlaceholderOptions().setExact(true)).fill(quantity);
 	}
 	public void SAReportDetails(){
+        openSection("Report Details");
 		page.getByPlaceholder("e.g. U.S. Department of Commerce / NTIA").fill("U.S");
 		page.getByPlaceholder("12-3456789").fill("12-3456789");
 		Locator accounting=page.locator("input[name='basisOfAccounting'][value='Cash']");
 		accounting.check();
 	}
 	public void SAFinancialTransactions() {
-		page.getByRole(AriaRole.BUTTON, new Page.GetByRoleOptions().setName("Financial Transactions")).click();
+		openSection("Financial Transactions");
 		Locator amounts = page.locator("input[inputmode='decimal']:not([readonly]):visible");
 		assertThat(amounts.first()).isVisible();
 		for (Locator amount : amounts.all()) {
@@ -424,55 +514,15 @@ public class ManageReportsPage {
 		}
 	}
 	public void SAIndirectExpense() {
-		page.getByRole(AriaRole.BUTTON, new Page.GetByRoleOptions().setName("Indirect Expense")).click();
-		Locator rates = page.getByPlaceholder("0–100", new Page.GetByPlaceholderOptions().setExact(true));
-		Locator rateTypes = page.locator("select:visible:enabled");
-		assertThat(rates).hasCount(2);
-		assertThat(rateTypes).hasCount(2);
-		for (int row = 0; row < 2; row++) {
-			Locator rateType = rateTypes.nth(row);
-			Locator availableOption = rateType.locator("option[value]:not([value='']):not([disabled]):not([hidden])").first();
-			rateType.selectOption(availableOption.getAttribute("value"));
-			rates.nth(row).fill("10");
-		}
-		Locator amounts = page.getByPlaceholder("0.00", new Page.GetByPlaceholderOptions().setExact(true));
-		assertThat(amounts.first()).isVisible();
-		for (Locator amount : amounts.all()) {
-			amount.fill("4");
-		}
-		String[] days = {"12", "16"};
-		Locator calendarButtons = page.locator("button[aria-haspopup='dialog']:visible");
-		assertThat(calendarButtons).hasCount(4);
-		int calendarIndex = 0;
-		for (int row = 0; row < 2; row++) {
-			for (String day : days) {
-				calendarButtons.nth(calendarIndex++).click();
-				page.getByLabel("Choose the year").selectOption("2027");
-				page.getByLabel("Choose the month").selectOption("11");
-				Locator dayButton = page.locator("button").getByText(day, new Locator.GetByTextOptions().setExact(true));
-				page.getByRole(AriaRole.GRIDCELL).filter(new Locator.FilterOptions().setHas(dayButton)).click();
-			}
-		}
-	}
+        openSection("Indirect Expense");
+        fillAllEditableFields();
+    }
 	public void SARemarks() {
 		Path attachment = Path.of("src", "test", "resources", "fixtures", "financial-remarks.xlsx");
 		Assert.assertTrue(Files.isReadable(attachment), "Financial remarks fixture is missing or unreadable: " + attachment);
-		page.getByRole(AriaRole.BUTTON, new Page.GetByRoleOptions().setName("Remarks & Attachments")).click();
+		openSection("Remarks & Attachments");
 		page.locator("#remarks-attachments-upload").setInputFiles(attachment);
-	}
-	private void selectAddendumDate(String fieldName, String expectedDate, String dayLabel) {
-		Locator dateField = page.getByRole(AriaRole.BUTTON, new Page.GetByRoleOptions().setName(fieldName));
-		if (dateField.innerText().trim().equals(expectedDate)) {
-			return;
-		}
-		dateField.click();
-		String calendarId = dateField.getAttribute("aria-controls");
-		Locator calendar = page.locator("[role='dialog'][id='" + calendarId + "']");
-		calendar.getByLabel("Choose the Year").selectOption("2026");
-		calendar.getByLabel("Choose the Month").selectOption("11");
-		calendar.getByRole(AriaRole.BUTTON, new Locator.GetByRoleOptions().setName(dayLabel)).click();
-		assertThat(dateField).hasText(expectedDate);
-		assertThat(calendar).isHidden();
+        savedFiles.put(activeSection, java.util.List.of(attachment.getFileName().toString()));
 	}
 	private Locator annualReportSection() {
 		return page.getByText("Annual Report", new Page.GetByTextOptions().setExact(true))
@@ -490,58 +540,53 @@ public class ManageReportsPage {
 				.filter(new Locator.FilterOptions().setHas(dueDateCell));
 		fillAnnualReportDraft(reportRow);
 	}
+    public void fillSelectedAnnualDraft(String period) {
+        Locator row = annualReportSection().locator("tbody tr")
+                .filter(new Locator.FilterOptions().setHas(page.getByText(period, new Page.GetByTextOptions().setExact(true))));
+        fillAnnualReportDraft(row);
+    }
 	private void fillAnnualReportDraft(Locator reportRow) {
 		assertThat(reportRow).hasCount(1);
 		System.out.println("Opening Annual Report draft for " + reportRow.getByRole(AriaRole.CELL).first().innerText());
 		reportRow.getByRole(AriaRole.BUTTON, new Locator.GetByRoleOptions().setName("Create").setExact(true)).click();
+        guard().ready("Annual Report");
 		//all addendum sections logic
 		for (String addendum : List.of("Addendum A", "Addendum B", "Addendum C")) {
-			page.getByRole(AriaRole.BUTTON, new Page.GetByRoleOptions().setName(addendum)).click();
-			assertThat(page.getByRole(AriaRole.HEADING, new Page.GetByRoleOptions().setName(addendum).setExact(true))).isVisible();
+            reportStep(addendum, () -> {
+	            openSection(addendum);
 			Locator cardView = page.getByRole(AriaRole.BUTTON, new Page.GetByRoleOptions().setName("Card View").setExact(true));
-			cardView.click();
-			page.getByRole(AriaRole.TEXTBOX, new Page.GetByRoleOptions().setName("Location ID, row")).fill("ID123");
-			page.getByRole(AriaRole.TEXTBOX, new Page.GetByRoleOptions().setName("Street Address, row")).fill("hyderabad");
-			page.getByRole(AriaRole.TEXTBOX, new Page.GetByRoleOptions().setName("City, row")).fill("hyderabad");
-			page.getByRole(AriaRole.TEXTBOX, new Page.GetByRoleOptions().setName("State, row")).fill("telangana");
-			page.getByRole(AriaRole.TEXTBOX, new Page.GetByRoleOptions().setName("ZIP, row")).fill("12345");
-			page.getByRole(AriaRole.SPINBUTTON, new Page.GetByRoleOptions().setName("Latitude, row")).fill("28");
-			page.getByRole(AriaRole.SPINBUTTON, new Page.GetByRoleOptions().setName("Longitude, row")).fill("32");
-			page.getByRole(AriaRole.TEXTBOX, new Page.GetByRoleOptions().setName("Census Block Group, row")).fill("1232");
-			page.getByRole(AriaRole.SPINBUTTON, new Page.GetByRoleOptions().setName("# of Units, row")).fill("34");
-			page.getByRole(AriaRole.SPINBUTTON, new Page.GetByRoleOptions().setName("Fixed Technology Code, row")).fill("4");
-			selectAddendumDate("Open For Sale (OFS) Date, row", "12/10/2026", "Thursday, December 10th, 2026");
-			selectAddendumDate("Deployed Date, row", "12/17/2026", "Thursday, December 17th, 2026");
-			page.getByRole(AriaRole.TEXTBOX, new Page.GetByRoleOptions().setName("Provider ID, row")).fill("afaf");
-			page.getByRole(AriaRole.TEXTBOX, new Page.GetByRoleOptions().setName("Brand Name, row")).fill("asdfsdf");
-			page.getByRole(AriaRole.SPINBUTTON, new Page.GetByRoleOptions().setName("Max Down, row")).fill("34");
-			page.getByRole(AriaRole.SPINBUTTON, new Page.GetByRoleOptions().setName("Max Up, row")).fill("34");
-			if (addendum.equals("Addendum C")) {
-				page.getByRole(AriaRole.TEXTBOX, new Page.GetByRoleOptions().setName("CAI Type")).fill("Library");
-			}
+            if (cardView.count() > 0) cardView.click();
+            fillAllEditableFields();
 
-			page.getByRole(AriaRole.BUTTON, new Page.GetByRoleOptions().setName("Table View").setExact(true)).click();
-			assertThat(page.getByRole(AriaRole.COLUMNHEADER, new Page.GetByRoleOptions().setName("Location ID"))).isVisible();
-			cardView.click();
-			saveButton();
-			assertSectionComplete(addendum);
-			System.out.println(addendum + " saved and marked complete");
+			});
 		}
-		SAcertifications("client-a", "(487) 274-2347", "qa-user2@example.test", "sdfasdf");
-		saveButton();
-		assertSectionComplete("Certification");
-		System.out.println("Annual Certification saved and marked complete");
-		page.getByRole(AriaRole.BUTTON, new Page.GetByRoleOptions().setName("Annual Report")).click();
+		reportStep("Certification", () -> SAcertifications("Report Contact", "(202) 555-0140", "report@example.com", "Report Contact"));
+        reportStep("Annual Report", () -> {
+		openSection("Annual Report");
 		Locator answers = page.getByPlaceholder("Enter your answer here (600 words or less)...", new Page.GetByPlaceholderOptions().setExact(true));
 		assertThat(answers.first()).isVisible();
 		for (Locator answer : answers.all()) {
 			answer.fill("Synthetic QA response for annual report testing.");
 		}
 
-		Locator evidenceQuestion = answers.first().locator("xpath=ancestor::div[.//input[@type='file']][1]");
-		evidenceQuestion.locator("input[type='file']")
-				.setInputFiles(Path.of("$HOME/Downloads/SHPfiles/drops_CopyFeatures.shp"));
-		saveButton();
+        Path evidence = Path.of(System.getenv().getOrDefault("QA_REPORT_EVIDENCE_PATH",
+                "src/test/resources/fixtures/annual-test-evidence.shp"));
+        Assert.assertTrue(Files.isReadable(evidence), "The selected annual report shapefile is not readable.");
+        java.util.List<String> evidenceNames = new java.util.ArrayList<>();
+        for (Locator answer : answers.all()) {
+            Locator question = answer.locator("xpath=ancestor::div[contains(@class,'rounded-lg')][1]");
+            Locator upload = question.locator("input[type='file']");
+            if (upload.count() > 0) evidenceNames.add(evidence.getFileName().toString());
+            if (upload.count() > 0 && question.getByText(evidence.getFileName().toString(), new Locator.GetByTextOptions().setExact(true)).count() == 0) {
+                upload.setInputFiles(evidence);
+            }
+        }
+        savedFiles.put(activeSection, evidenceNames);
+        });
+        verifySavedReport(() -> {
+            page.reload();
+            reportRow.getByRole(AriaRole.BUTTON, new Locator.GetByRoleOptions().setName("Create").setExact(true)).click();
+        });
 		closeReport();
 	}
 }

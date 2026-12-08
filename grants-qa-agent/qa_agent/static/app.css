@@ -254,6 +254,8 @@ button:focus-visible, a:focus-visible, textarea:focus-visible { outline: 2px sol
 }
 .account-dialog::backdrop { background: #21143470; }
 .account-options { display: grid; gap: 12px; padding: 14px; }
+.account-feedback { margin: 0; font-size: 14px; }
+#account-error { padding: 10px; border: 1px solid #b42318; border-radius: 7px; color: #b42318; background: #fff4f2; }
 .account-option { display: grid; gap: 7px; padding: 13px; border: 1px solid var(--line); border-radius: 10px; }
 .account-option h3, .account-option p { margin: 0; }
 .account-option h3 { font-size: 15px; }
@@ -292,7 +294,11 @@ button:focus-visible, a:focus-visible, textarea:focus-visible { outline: 2px sol
   .header-actions .provider { display: none; }
 }
 @media (max-width: 500px) {
-  .header-actions .auth-state, .header-actions .auth-indicator { display: none; }
+  .topbar { flex-wrap: wrap; }
+  .header-actions { width: 100%; justify-content: flex-end; }
+  .header-actions .auth { width: 100%; }
+  .header-actions .auth-state { display: block; }
+  .header-actions .auth-indicator { display: none; }
   .header-actions .primary { font-size: 12px; padding: 8px 9px; }
 }
 .technical { border-top: 1px solid var(--line); margin-top: 14px; padding-top: 10px; }
@@ -302,6 +308,14 @@ button:focus-visible, a:focus-visible, textarea:focus-visible { outline: 2px sol
 .run-steps summary { cursor: pointer; font-size: 14px; font-weight: 650; }
 .run-steps ol { padding-left: 22px; margin: 8px 0 2px; }
 .run-steps li { margin: 5px 0; font-size: 13px; line-height: 1.45; }
+
+.message-text.password-success {
+  padding: 12px 14px;
+  color: #166534;
+  background: #f0fdf4;
+  border: 1px solid #bbf7d0;
+  border-radius: 10px;
+}
 
 .client-create-form {
   width: min(480px, 100%);
@@ -342,3 +356,6 @@ button:focus-visible, a:focus-visible, textarea:focus-visible { outline: 2px sol
 .client-picker-option input { flex-shrink: 0; margin-top: 3px; }
 .client-picker-option small { display: block; color: var(--muted); margin-top: 3px; }
 .client-results-list { padding-inline-start: 22px; font-size: 13px; }
+
+.otp-request { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; }
+.otp-wait { margin: 0; font-size: 12px; color: var(--muted); }

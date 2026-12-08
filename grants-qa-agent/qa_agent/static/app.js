@@ -45,7 +45,11 @@ async function request(url, settings) {
   if (!data || typeof data !== "object" || Array.isArray(data)) {
     throw new Error("Grants QA returned an unexpected response. Refresh the page and check Recent results.");
   }
-  if (!response.ok) throw new Error(data.error || "The local agent couldn't complete the request.");
+  if (!response.ok) {
+    const error = new Error(data.error || "The local agent couldn't complete the request.");
+    error.state = data.state;
+    throw error;
+  }
   return data;
 }
 
@@ -55,12 +59,31 @@ function renderState(state) {
   get("provider").textContent = state.model_configured
     ? state.provider + " · Configured"
     : state.provider + " · Setup needed";
-  const account = state.account_email || (state.personal_account ? "Your account" : "Configured QA account");
-  get("auth-status").textContent = !state.qa_configured ? "QA URL needed"
-    : !state.saved_auth ? account + " · Sign-in required"
-    : !state.client_configured ? account + " · Signed in · QA client needed" : account + " · Signed in";
-  get("auth-status").title = state.account_email || account;
-  document.querySelector(".auth-indicator").classList.toggle("saved", state.saved_auth);
+  const account = state.account_type === "configured" ? "Configured account" : state.account_email;
+  get("auth-status").textContent = !state.agent_logged_in
+    ? "No user login"
+    : account;
+  get("auth-role").textContent = state.account_role || "";
+  get("auth-role").hidden = !state.agent_logged_in || state.account_type === "configured";
+  get("signout-button").hidden = !state.agent_logged_in;
+  get("auth-app-status").textContent = state.application_status === "signed_out"
+    ? "Last Grants action: signed out" : state.application_status === "signed_in" ? "Logged in to Grants" : "";
+  get("auth-app-status").hidden = !state.agent_logged_in || !state.application_status;
+  get("default-account-help").textContent = state.configured_account
+    ? "Sign in to the agent and Grants together using the configured Grants credentials."
+    : "No configured account credentials are loaded; select your account or update local settings.";
+  get("personal-help").textContent = state.qa_configured
+    ? "Use your existing Grants credentials. We verify them in Grants before signing you in."
+    : "Enter the Grants QA URL and credentials to sign in to Grants.";
+  get("personal-url-row").hidden = state.qa_configured;
+  get("personal-url").required = !state.qa_configured;
+  get("auth-status").title = state.agent_logged_in
+    ? (state.saved_auth
+      ? "The selected agent account has a saved Grants login. Reports keeps one browser for its complete flow."
+      : "The Grants session needs refreshing. Sign in again to verify your credentials.")
+    : "No agent account is selected.";
+  get("auth-button").textContent = state.agent_logged_in ? "Switch account" : "Sign in";
+  document.querySelector(".auth-indicator").classList.toggle("saved", state.agent_logged_in && state.saved_auth);
   get("suite-count").hidden = false;
   get("suite-count").textContent = state.suites.length;
   if (suitesChanged) renderSuites();
@@ -130,6 +153,8 @@ function renderSuites() {
         if (suite.manual) {
           appendMessage("agent", suite.title + "\n" + suite.manual);
         } else {
+          closeClientForm();
+          closeClientChoice();
           send("/run " + suite.id, suite.title);
         }
       });
@@ -148,7 +173,7 @@ function screenshotButton(run) {
   image.src = run.screenshot;
   button.append(image, element("span", run.full_page_proof ? "View full-page screenshot" : "View screenshot"));
   button.addEventListener("click", () => {
-    get("proof-heading").textContent = labelFor(run.suite_id) + " · Screenshot";
+    get("proof-heading").textContent = (run.title || labelFor(run.suite_id)) + " · Screenshot";
     const caption = run.sample_state === "kept"
       ? run.sample_client + " appeared in Grants at the end of the check."
       : run.sample_client
@@ -163,7 +188,7 @@ function screenshotButton(run) {
     get("proof-caption").textContent = caption + (run.full_page_proof
       ? " Other client or project records and account details are covered in this full-page capture."
       : "");
-    get("proof-preview").alt = run.sample_client || labelFor(run.suite_id);
+    get("proof-preview").alt = run.sample_client || (run.title || labelFor(run.suite_id));
     get("proof-preview").src = run.screenshot;
     get("proof-dialog").showModal();
   });
@@ -198,7 +223,7 @@ function renderRuns() {
     const button = element("button", undefined, "run-choice");
     button.type = "button";
     button.setAttribute("aria-pressed", String(run.run_id === activeRunId));
-    button.append(element("span", labelFor(run.suite_id)), element("span", statuses[run.outcome], "status " + run.outcome));
+    button.append(element("span", (run.title || labelFor(run.suite_id))), element("span", statuses[run.outcome], "status " + run.outcome));
     button.addEventListener("click", () => {
       activeRunId = run.run_id;
       sessionStorage.setItem("grants-qa-active-result", activeRunId);
@@ -213,7 +238,7 @@ function renderRuns() {
     return;
   }
   const heading = element("div", undefined, "result-heading");
-  heading.append(element("h3", labelFor(run.suite_id)), element("span", statuses[run.outcome], "status " + run.outcome));
+  heading.append(element("h3", (run.title || labelFor(run.suite_id))), element("span", statuses[run.outcome], "status " + run.outcome));
   detail.replaceChildren(heading, element("p", run.detail));
   if (run.project_name) detail.append(element("p", run.project_name, "sample-note"));
   if (run.validation_messages?.length || run.client_deletions?.length) {
@@ -282,10 +307,12 @@ function scrollChat() {
 
 function setBusy(value) {
   busy = value;
-  for (const control of document.querySelectorAll(".suite, .suggestions button, .delete-kept, .client-create-actions button, #send, #auth-button, #last-button, #rerun-button")) {
+  for (const control of document.querySelectorAll(".suite, .suggestions button, .delete-kept, .client-create-actions button, #send, #auth-button, #signout-button, #last-button, #rerun-button")) {
     control.disabled = busy;
   }
+  for (const control of get("account-dialog").querySelectorAll("input, button")) control.disabled = busy;
   get("activity").textContent = busy ? "Request in progress" : "";
+  if (!busy) updateRecoveryControls();
 }
 
 function closeClientForm() {
@@ -393,6 +420,208 @@ function showProjectForm(message, project, editing = false) {
   return form.elements.namedItem("name");
 }
 
+let recoveryTimer = null;
+let recoveryNode = null;
+let recoveryPhase = null;
+let recoveryPollGeneration = 0;
+let recoveryPollController = null;
+
+function stopRecoveryPolling() {
+  recoveryPollGeneration += 1;
+  clearTimeout(recoveryTimer);
+  recoveryPollController?.abort();
+  recoveryPollController = null;
+}
+
+function isOtpRequestPhase(phase) {
+  return ["email", "ready", "cooldown"].includes(phase);
+}
+
+function canRequestOtp(state) {
+  return isOtpRequestPhase(state.phase) && (state.phase === "cooldown" ? state.can_request === true : state.can_request !== false);
+}
+
+function updateRecoveryControls() {
+  if (!recoveryNode) return;
+  const blocked = busy || recoveryNode.dataset.busy === "true";
+  const verify = recoveryNode.querySelector("[data-verify-otp]");
+  if (verify) {
+    const code = recoveryNode.elements.namedItem("otp");
+    verify.disabled = blocked || recoveryNode.dataset.otpSent !== "true" || !/^[0-9]{6}$/.test(code?.value || "");
+  }
+  const requestButton = recoveryNode.querySelector("[data-request-otp]");
+  if (requestButton) requestButton.disabled = blocked || recoveryNode.dataset.canRequest !== "true";
+  const reset = recoveryNode.querySelector("[data-reset-password]");
+  if (reset) reset.disabled = blocked;
+}
+
+async function recoveryCommand(payload, message) {
+  stopRecoveryPolling();
+  const form = recoveryNode;
+  const result = await request("/api/recovery", {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload),
+  });
+  if (result.state) renderState(result.state);
+  if (form === recoveryNode && form?.dataset.phase === result.recovery.phase) form.dataset.busy = "false";
+  showRecovery(message, result.recovery, true);
+  return result;
+}
+
+function scheduleRecoveryPoll(message, phase) {
+  stopRecoveryPolling();
+  const generation = recoveryPollGeneration;
+  if (["opening", "working", "cooldown", "ready", "otp", "password"].includes(phase)) {
+    recoveryTimer = setTimeout(async function poll() {
+      const controller = new AbortController();
+      recoveryPollController = controller;
+      try {
+        const result = await request("/api/recovery", { signal: controller.signal });
+        if (generation !== recoveryPollGeneration) return;
+        recoveryPollController = null;
+        showRecovery(message, result.recovery);
+      } catch (error) {
+        if (generation !== recoveryPollGeneration || error.name === "AbortError") return;
+        message.querySelector(".message-text").textContent = error.message;
+      }
+    }, 1500);
+  }
+}
+
+function showRecovery(message, state, fromCommand = false) {
+  const notice = message.querySelector(".message-text");
+  notice.textContent = state.message;
+  if (state.phase === "done") {
+    notice.classList.add("password-success");
+    notice.setAttribute("role", "status");
+    notice.setAttribute("aria-live", "polite");
+    notice.setAttribute("aria-atomic", "true");
+    recoveryNode?.reset();
+    recoveryNode?.remove();
+    recoveryNode = null;
+    recoveryPhase = state.phase;
+    stopRecoveryPolling();
+    return;
+  }
+  if (recoveryNode?.dataset.phase === "password" && state.phase === "working"
+      && recoveryNode.closest(".message") === message) {
+    recoveryNode.dataset.busy = "true";
+    recoveryNode.querySelectorAll("button").forEach(button => { button.disabled = true; });
+    recoveryPhase = state.phase;
+    scheduleRecoveryPoll(message, state.phase);
+    return;
+  }
+  if (recoveryNode && recoveryNode.closest(".message") === message
+      && (recoveryNode.dataset.phase === state.phase
+          || (isOtpRequestPhase(recoveryNode.dataset.phase) && isOtpRequestPhase(state.phase)))) {
+    recoveryNode.dataset.phase = state.phase;
+    recoveryNode.dataset.otpSent = String(Boolean(state.otp_sent));
+    recoveryNode.dataset.canRequest = String(canRequestOtp(state));
+    if ((state.phase === "password" && (fromCommand || recoveryPhase === "working"))
+        || (isOtpRequestPhase(state.phase) && fromCommand)) {
+      recoveryNode.dataset.busy = "false";
+      recoveryNode.querySelectorAll("button").forEach(button => { button.disabled = false; });
+    }
+    const resend = recoveryNode.querySelector("[data-request-otp]");
+    if (resend) {
+      resend.disabled = !canRequestOtp(state);
+      resend.textContent = "Request OTP";
+      const notice = recoveryNode.querySelector("[data-otp-wait]");
+      if (notice) notice.hidden = canRequestOtp(state);
+    }
+    recoveryPhase = state.phase;
+    updateRecoveryControls();
+    scheduleRecoveryPoll(message, state.phase);
+    return;
+  }
+  if (recoveryNode?.dataset.phase === "password") recoveryNode.reset();
+  recoveryNode?.remove();
+  recoveryNode = element("form", undefined, "client-create-form");
+  recoveryNode.dataset.phase = state.phase;
+  recoveryNode.dataset.otpSent = String(Boolean(state.otp_sent));
+  recoveryNode.dataset.canRequest = String(canRequestOtp(state));
+  recoveryNode.setAttribute("aria-label", state.operation === "change" ? "Password change" : "Password recovery");
+  message.append(recoveryNode);
+  recoveryPhase = state.phase;
+  function field(name, labelText, type, value = "") {
+    const label = element("label", labelText);
+    const input = element("input");
+    input.name = name; input.type = type; input.required = true; input.value = value;
+    label.append(input); recoveryNode.append(label);
+    return input;
+  }
+  let primary;
+  if (isOtpRequestPhase(state.phase)) {
+    const email = field("email", "Agent account email", "email", state.email || "");
+    email.readOnly = true;
+    primary = "Request OTP";
+  } else if (state.phase === "otp") {
+    const code = field("otp", `Enter OTP sent to "${state.email}"`, "password");
+    code.inputMode = "numeric"; code.maxLength = 6; code.pattern = "[0-9]{6}";
+    code.autocomplete = "one-time-code";
+    code.addEventListener("input", updateRecoveryControls);
+    primary = "Verify OTP";
+  } else if (state.phase === "password") {
+    recoveryNode.noValidate = true;
+    if (state.operation === "change") {
+      const current = field("current_password", "Current password", "password");
+      current.autocomplete = "current-password";
+      current.maxLength = 1024;
+    }
+    const password = field("password", "New password", "password");
+    password.autocomplete = "new-password";
+    const confirm = field("confirm", "Confirm new password", "password");
+    confirm.autocomplete = "new-password";
+    primary = state.operation === "change" ? "Update password" : "Reset password";
+  } else {
+    recoveryNode.append(element("p", state.message));
+  }
+  const actions = element("div", undefined, "client-create-actions");
+  if (primary) {
+    const button = element("button", primary, "primary"); button.type = "submit";
+    if (state.phase === "otp") button.dataset.verifyOtp = "true";
+    if (state.phase === "password") button.dataset.resetPassword = "true";
+    if (isOtpRequestPhase(state.phase)) {
+      button.dataset.requestOtp = "true";
+      const requestGroup = element("div", undefined, "otp-request");
+      const notice = element("p", "Wait before requesting another OTP.", "otp-wait");
+      notice.dataset.otpWait = "true";
+      notice.hidden = canRequestOtp(state);
+      requestGroup.append(button, notice);
+      actions.append(requestGroup);
+    } else actions.append(button);
+  }
+  if (!["done", "canceled", "error", "inactive"].includes(state.phase)) {
+    const cancel = element("button", "Cancel", "quiet-button"); cancel.type = "button";
+    cancel.addEventListener("click", () => recoveryCommand({ action: "cancel" }, message).catch(error => appendMessage("agent", error.message)));
+    actions.append(cancel);
+  }
+  const form = recoveryNode;
+  form.append(actions);
+  updateRecoveryControls();
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const phase = form.dataset.phase;
+    if (phase === "otp" && form.querySelector("[data-verify-otp]").disabled) return;
+    if (isOtpRequestPhase(phase) && form.querySelector("[data-request-otp]").disabled) return;
+    if (form.dataset.busy === "true") return;
+    if (phase !== "password" && !form.reportValidity()) return;
+    const values = Object.fromEntries(new FormData(form));
+    values.action = isOtpRequestPhase(phase) ? "start" : phase === "otp" ? "otp" : "reset";
+    form.dataset.busy = "true";
+    form.querySelectorAll("button").forEach(button => { button.disabled = true; });
+    try {
+      await recoveryCommand(values, message);
+      if (!isOtpRequestPhase(phase) && phase !== "password") form.reset();
+    } catch (error) {
+      appendMessage("agent", error.message);
+      form.dataset.busy = "false";
+      form.querySelectorAll("button").forEach(button => { button.disabled = false; });
+      updateRecoveryControls();
+    }
+  });
+  scheduleRecoveryPoll(message, state.phase);
+}
+
 function closeClientChoice() {
   activeClientChoice?.remove();
   activeClientChoice = null;
@@ -424,7 +653,7 @@ function showClientAction(message, action) {
   const actions = activeClientChoice;
   const form = element("form", undefined, "client-action-form");
   const fields = element("fieldset");
-  fields.append(element("legend", action.projects ? "Projects for the selected client" : "Clients in this Grants account"));
+  fields.append(element("legend", action.choice_label || (action.projects ? "Projects for the selected client" : "Clients in this Grants account")));
   let firstField;
   const list = element("div", undefined, "client-picker-list");
   for (const choice of choices) {
@@ -464,27 +693,74 @@ function showClientAction(message, action) {
   return firstField;
 }
 
+function followProgress(pending, operation) {
+  let active=true, timer, inFlight=Promise.resolve();
+  const seen=new Set();
+  function consume(data) {
+    for (const event of data.events || []) {
+      if (seen.has(event.id)) continue;
+      seen.add(event.id);
+      if (event.kind === "milestone") {
+        const milestone = appendMessage("agent", event.message);
+        if (data.report_workflow_id) milestone.dataset.reportWorkflow = data.report_workflow_id;
+        get("messages").append(pending);
+      } else pending.querySelector(".message-text").textContent=event.message;
+      scrollChat();
+    }
+  }
+  async function read() {
+    try { consume(await request("/api/progress?operation="+encodeURIComponent(operation))); }
+    catch { /* The action result remains authoritative if progress is unavailable. */ }
+  }
+  function poll() {
+    if (!active) return;
+    inFlight=read().finally(()=>{ if (active) timer=setTimeout(poll,1000); });
+  }
+  timer=setTimeout(poll,250);
+  return async function finish(completedWorkflow) {
+    active=false; clearTimeout(timer);
+    await inFlight;
+    await read();
+    if (completedWorkflow) {
+      for (const message of get("messages").querySelectorAll(".message[data-report-workflow]")) {
+        if (message.dataset.reportWorkflow === completedWorkflow) message.remove();
+      }
+    }
+  };
+}
+
 async function submit(path, payload, display, waiting) {
   if (busy) return;
+  if (path !== "/api/session" && !latestState?.agent_logged_in) {
+    appendMessage("agent", "Choose the configured account or your own account before running checks.");
+    get("account-dialog").showModal();
+    return;
+  }
   setBusy(true);
   appendMessage("user", display);
   const pending = appendMessage("agent", waiting, true);
+  const operation=crypto.randomUUID();
+  const finishProgress=followProgress(pending,operation);
+  let progressFinished=false;
   let focusField;
   try {
     const seenRuns = new Set(latestState?.runs.map((run) => run.run_id) || []);
     const data = await request(path, {
       method: "POST",
-      headers: { "Content-Type": "application/json", "X-Grants-Editors": "1" },
+      headers: { "Content-Type": "application/json", "X-Grants-Editors": "1", "X-Grants-Progress": operation },
       body: JSON.stringify(payload),
     });
+    await finishProgress(data.report_workflow_completed ? data.report_workflow_id : null);
+    progressFinished=true;
     if (!seenRuns.has(data.state.runs[0]?.run_id)) {
       activeRunId = data.state.runs[0]?.run_id || null;
       if (activeRunId) sessionStorage.setItem("grants-qa-active-result", activeRunId);
     }
     renderState(data.state);
     pending.querySelector(".message-text").textContent = data.reply;
+    if (data.recovery) showRecovery(pending, data.recovery);
     if (data.client_choice_resolved || data.client_action_resolved) closeClientChoice();
-    if (data.project_created || data.project_canceled || data.project_edit_closed || data.client_edit_closed) closeClientForm();
+    if (data.project_created || data.project_canceled || data.project_edit_closed || data.client_edit_closed || data.report_form_closed) closeClientForm();
     if (data.client_choice) showClientChoice(pending, data.client_choice);
     if (data.client_action) focusField = showClientAction(pending, data.client_action);
     if (data.client_form) focusField = showClientForm(pending, data.client_form, data.client_form_values).elements.namedItem("name");
@@ -496,8 +772,18 @@ async function submit(path, payload, display, waiting) {
     if (data.project_edit_form) focusField = showProjectForm(pending, data.project_edit_form, true);
     return data;
   } catch (error) {
+    if (!progressFinished) {
+      await finishProgress();
+      progressFinished = true;
+    }
     pending.querySelector(".message-text").textContent = error.message;
+    if (error.state) renderState(error.state);
+    if (path === "/api/session" && ["default", "personal"].includes(payload.mode)) {
+      get("account-error").textContent = error.message;
+      get("account-error").hidden = false;
+    }
   } finally {
+    if (!progressFinished) await finishProgress();
     pending.classList.remove("pending");
     setBusy(false);
     if (focusField) {
@@ -506,7 +792,7 @@ async function submit(path, payload, display, waiting) {
       focusField.focus({ preventScroll: true });
     } else {
       scrollChat();
-      get("message").focus({ preventScroll: true });
+      if (!get("account-dialog").open) get("message").focus({ preventScroll: true });
     }
   }
 }
@@ -518,12 +804,28 @@ function send(message, display = message) {
   return submit("/api/chat", { message }, display, waiting);
 }
 
-function signIn(payload, label) {
+async function selectAccount(payload, label) {
+  if (busy) return;
   closeClientForm();
   closeClientChoice();
-  get("account-dialog").close();
-  get("personal-form").reset();
-  return submit("/api/session", payload, label, "Signing in with Playwright…");
+  const signingIn = ["default", "personal"].includes(payload.mode);
+  get("account-error").hidden = true;
+  get("account-progress").hidden = !signingIn;
+  try {
+    const result = await submit("/api/session", payload, label,
+      signingIn ? "Verifying your credentials in Grants…" : "Signing out of the agent…");
+    if (result) {
+      get("account-dialog").close();
+      get("personal-form").reset();
+      get("message").focus({ preventScroll: true });
+    } else if (signingIn && get("account-dialog").open) {
+      get(payload.mode === "personal" ? "personal-password" : "use-default").focus();
+    }
+    return result;
+  } finally {
+    get("personal-password").value = "";
+    get("account-progress").hidden = true;
+  }
 }
 
 async function refresh() {
@@ -556,26 +858,22 @@ for (const suggestion of document.querySelectorAll(".suggestions button")) {
   });
 }
 get("suite-search").addEventListener("input", renderSuites);
-get("client-form").addEventListener("submit", (event) => {
-  event.preventDefault();
-  const client = get("test-client").value.trim();
-  get("client-form").reset();
-  get("account-dialog").close();
-  submit("/api/session", { mode: "client", client }, client ? "Use my QA client" : "Use the configured QA client",
-    "Saving the client choice…");
-});
 get("auth-button").addEventListener("click", () => {
+  get("account-error").hidden = true;
   get("account-dialog").showModal();
 });
 get("close-account").addEventListener("click", () => get("account-dialog").close());
 get("close-proof").addEventListener("click", () => get("proof-dialog").close());
 get("proof-dialog").addEventListener("close", () => get("proof-preview").removeAttribute("src"));
 get("account-dialog").addEventListener("close", () => get("personal-form").reset());
-get("use-default").addEventListener("click", () => signIn({ mode: "default" }, "Use the configured QA account"));
+get("account-dialog").addEventListener("cancel", (event) => { if (busy) event.preventDefault(); });
+get("use-default").addEventListener("click", () => selectAccount({ mode: "default" }, "Use the configured QA account"));
+get("signout-button").addEventListener("click", () => selectAccount({ mode: "signout" }, "Sign out of the agent"));
 get("personal-form").addEventListener("submit", (event) => {
   event.preventDefault();
-  signIn({ mode: "personal", email: get("personal-email").value, password: get("personal-password").value },
-    "Sign in with my Grants account");
+  selectAccount({ mode: "personal", url: get("personal-url").value,
+    email: get("personal-email").value, password: get("personal-password").value },
+    "Sign in to the agent and Grants with my account");
 });
 get("last-button").addEventListener("click", () => {
   const newest = latestState?.runs[0];

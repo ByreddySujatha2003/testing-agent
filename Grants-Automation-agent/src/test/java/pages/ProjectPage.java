@@ -34,11 +34,40 @@ public class ProjectPage {
 	public void ueiNumber(String uei) {
 		page.locator("#ueiNumber").fill(uei);
 	}
-	public void selectCalendarDate(String mm, String dd, String yy) {
-	    page.getByLabel("Choose the year").selectOption(yy);
-	    page.getByLabel("Choose the month").selectOption(mm);
-	    page.getByRole(AriaRole.GRIDCELL).filter(new Locator.FilterOptions().setHas(page.getByRole(AriaRole.BUTTON,new Page.GetByRoleOptions().setName(dd)))).click();
-	}
+    public void selectCalendarDate(String mm, String dd, String yy) {
+        Locator calendar = page.locator("[role='dialog'][data-state='open']:visible").last();
+        new base.DatePicker(page).select(calendar, java.time.LocalDate.of(Integer.parseInt(yy),
+                Integer.parseInt(mm) + 1, Integer.parseInt(dd)), null, null);
+    }
+    private Locator dateButton(String label) {
+        return page.locator("#projectName").locator("xpath=ancestor::form[1]").locator("label")
+                .filter(new Locator.FilterOptions().setHasText(label)).locator("xpath=..")
+                .getByRole(AriaRole.BUTTON).first();
+    }
+    public java.util.List<java.time.LocalDate> selectProjectDates(java.time.LocalDate start,
+            java.time.LocalDate end, java.time.LocalDate award) {
+        base.DatePicker dates = new base.DatePicker(page);
+        java.time.LocalDate selectedStart = dates.set(dateButton("Period of Performance Start Date"), start, null, null);
+        java.time.LocalDate selectedEnd = dates.set(dateButton("Period of Performance End Date"), end, selectedStart.plusDays(1), null);
+        java.time.LocalDate selectedAward = dates.set(dateButton("Award Received Date"), award, selectedStart, selectedEnd);
+        return java.util.List.of(selectedStart, selectedEnd, selectedAward);
+    }
+    public java.time.LocalDate updateEnvironmentalClearanceDate(java.time.LocalDate preferred) {
+        Locator form = page.locator("#projectName").locator("xpath=ancestor::form[1]");
+        java.time.LocalDate selected = new base.DatePicker(page).set(
+                dateButton("Environmental Clearance Date"), preferred, null, null);
+        try {
+            Locator update = form.getByRole(AriaRole.BUTTON,
+                    new Locator.GetByRoleOptions().setName("Update").setExact(true));
+            com.microsoft.playwright.assertions.PlaywrightAssertions.assertThat(update).isEnabled();
+            update.click();
+            com.microsoft.playwright.assertions.PlaywrightAssertions.assertThat(page.locator("#projectName"))
+                    .isHidden(new com.microsoft.playwright.assertions.LocatorAssertions.IsHiddenOptions().setTimeout(15000));
+        } catch (com.microsoft.playwright.PlaywrightException | AssertionError error) {
+            throw new IllegalStateException("QA_PROJECT_CLEARANCE_UPDATE_FAILED", error);
+        }
+        return selected;
+    }
 	public void selectStartDate() {
 		page.locator("div").filter(new Locator.FilterOptions().setHasText(Pattern.compile("^Period of Performance Start Date \\*Select date$"))).getByRole(AriaRole.BUTTON).click();
 	}

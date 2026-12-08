@@ -22,8 +22,8 @@ _OPEN_PROFILE_REQUEST = re.compile(
 _PROFILE_UPDATE_TEST = re.compile(
     r"(?:(?:please|can you|could you)\s+)?"
     r"(?:(?:test|check|run)\s+(?:the\s+)?"
-    r"(?:profile(?:\s+phone)?\s+update|update\s+(?:the\s+)?profile(?:\s+(?:details|phone(?:\s+number)?))?)"
-    r"(?:\s+(?:test|suite))?|update profile(?: phone number)?|save a generated phone number)"
+    r"(?:profile\s+update|update\s+(?:the\s+)?profile(?:\s+details)?)"
+    r"(?:\s+(?:test|suite))?|update profile|update last name)"
 )
 _CREATE_PROJECT = re.compile(
     r"\b(?:creat(?:e|ing)|add(?:ing))\s+(?:a |an |the )?(?:new |sample |test )?project\b|\bproject creation\b"
@@ -125,7 +125,9 @@ class Chat:
             return self._run([(PROFILE_UPDATE_ID, None)])
         if intent in {"test sign out", "test sign-out", "test logout"}:
             return self._run([(SIGN_OUT_ID, None)])
-        if intent in {"switch theme", "switch the theme"}:
+        if (re.search(r"\b(?:theme|dark mode|light mode)\b", intent)
+                and re.search(r"\b(?:switch(?:ing)?|chang(?:e|ing)|toggl(?:e|ing))\b", intent)
+                and not re.search(r"\b(?:don't|dont|do not|never)\b", intent)):
             return self._run([("dashboard.theme.toggle", None)])
         if intent == "toggle full screen":
             return self._run([("dashboard.screen.full", None)])
@@ -157,6 +159,20 @@ class Chat:
             if self.browser_id:
                 return "Choose Create a project to select the client and enter project details."
             return self._run([("project.create.saved", None)])
+
+        # Exact catalog labels are explicit requests, including labels such as
+        # "Sign in with both fields blank" that contain no "test" or "run" verb.
+        # Validate through the same catalog boundary used for model selections.
+        matches = [suite["id"] for suite in self.catalog.list_suites()
+                   if not self.catalog.require(suite["id"]).get("explicit")
+                   and intent in {value.strip().lower().rstrip("?.!")
+                                  for value in [suite["title"], *suite["aliases"]]}]
+        if len(matches) == 1:
+            try:
+                selection = self._selection(json.dumps({"action": "run", "suite_ids": matches, "unmatched": []}))
+            except UnknownSuite as error:
+                return str(error)
+            return self._dispatch(selection)
 
         prompt = self._prompt(sanitize(text, self.env))
         for attempt in range(2):
@@ -305,7 +321,7 @@ class Chat:
         if self.include_evidence:
             return format_result(result)
         suite_id = result["suite_id"]
-        title = self.catalog.suites.get(suite_id, {}).get(
+        title = result.get("title") or self.catalog.suites.get(suite_id, {}).get(
             "title", {"client.delete.kept": "Delete a kept sample client",
                       "client.create.named": "Create a client",
                       "client.create.open": "Open Create Client in Grants",

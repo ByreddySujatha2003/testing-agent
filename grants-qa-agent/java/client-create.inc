@@ -304,7 +304,8 @@
     }
 
     private void createSampleClient() {
-        demoClientName = "QA Demo Client " + System.getProperty("qa.run.id");
+        demoClientName = System.getProperty("qa.sample.client.name",
+                "Client " + (100 + Long.parseLong(System.getProperty("qa.run.id", "0"), 16) % 900));
         recordStep("Creating " + demoClientName + " with the script’s predefined values.");
         clientCreation(demoClientName);
         demoClientCreated = true;
