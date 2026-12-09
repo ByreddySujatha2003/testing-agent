@@ -12,11 +12,40 @@ const signInOrder = new Map([
   "auth.login.forgot",
 ].map((suiteId, index) => [suiteId, index]));
 const get = (id) => document.getElementById(id);
+const windowSessionKey = "grants-qa-window-session";
+const navigationType = performance.getEntriesByType("navigation")[0]?.type;
+// Reload resumes this window. A newly opened/duplicated tab starts signed out,
+// even when the browser copies its opener's sessionStorage.
+let windowSession = ["reload", "back_forward"].includes(navigationType)
+  ? sessionStorage.getItem(windowSessionKey) : null;
+if (!windowSession) {
+  sessionStorage.removeItem(windowSessionKey);
+  sessionStorage.removeItem("grants-qa-active-result");
+}
+let stateVersion = 0;
+const assetCache = new Map();
 let busy = false;
 let activeClientForm = null;
 let activeClientChoice = null;
 let activeRunId = sessionStorage.getItem("grants-qa-active-result");
 let latestState = null;
+const noSignedInUser = "Cannot sign out because no user is logged in.";
+
+function isSignOutRequest(text) {
+  const intent = String(text || "").toLowerCase().trim().replace(/[?.!]+$/, "").replace(/\s+/g, " ");
+  return intent === "/run dashboard.session.logout" || /^(?:(?:please|can you|could you|test) )?(?:sign[ -]?(?:me )?out|log[ -]?(?:me )?out)(?: (?:of|from) (?:the )?(?:agent|grants(?: application)?))?(?: please)?$/.test(intent);
+}
+
+function updateSignOutControls() {
+  const agentSignedIn = Boolean(latestState?.agent_logged_in);
+  const grantsSignedIn = agentSignedIn && Boolean(latestState?.saved_auth);
+  get("signout-button").disabled = busy || !agentSignedIn;
+  get("signout-button").title = agentSignedIn ? "Sign out of the agent" : noSignedInUser;
+  for (const control of document.querySelectorAll('[data-suite-id="dashboard.session.logout"]')) {
+    control.disabled = busy || !grantsSignedIn;
+    control.title = grantsSignedIn ? control.dataset.availableTitle : noSignedInUser;
+  }
+}
 
 function element(tag, text, className) {
   const item = document.createElement(tag);
@@ -38,8 +67,21 @@ function labelFor(suiteId) {
           "project.create.named": "Create a project" }[suiteId] || suiteId);
 }
 
+async function agentFetch(url, settings = {}) {
+  const headers = new Headers(settings.headers);
+  headers.set("X-Grants-Session", windowSession || "new");
+  const signal = settings.signal || (settings.method === "POST" ? undefined : AbortSignal.timeout(20000));
+  const response = await fetch(url, { ...settings, headers, signal });
+  const token = response.headers.get("X-Grants-Session");
+  if (token) {
+    windowSession = token;
+    sessionStorage.setItem(windowSessionKey, token);
+  }
+  return response;
+}
+
 async function request(url, settings) {
-  const response = await fetch(url, settings);
+  const response = await agentFetch(url, settings);
   const contentType = response.headers.get("Content-Type")?.split(";")[0].trim().toLowerCase();
   const data = contentType === "application/json" ? await response.json().catch(() => null) : null;
   if (!data || typeof data !== "object" || Array.isArray(data)) {
@@ -54,21 +96,27 @@ async function request(url, settings) {
 }
 
 function renderState(state) {
+  if (latestState && (latestState.account_type !== state.account_type || latestState.account_email !== state.account_email)) {
+    for (const asset of assetCache.values()) asset.then(URL.revokeObjectURL).catch(() => {});
+    assetCache.clear();
+  }
   const suitesChanged = JSON.stringify(latestState?.suites) !== JSON.stringify(state.suites);
   latestState = state;
+  const visibleBrowser = state.browser_visible === true;
+  get("browser-mode").textContent = visibleBrowser
+    ? "Browser: Visible on this device"
+    : "Browser: Background";
+  get("browser-mode").title = visibleBrowser
+    ? "Chrome opens when you sign in and stays visible for your actions."
+    : "Actions on this shared service run in a background browser to keep teammates' Chrome windows private.";
+  document.title = visibleBrowser ? "Grants QA · Visible Chrome" : "Grants QA · Background";
   get("provider").textContent = state.model_configured
     ? state.provider + " · Configured"
     : state.provider + " · Setup needed";
-  const account = state.account_type === "configured" ? "Configured account" : state.account_email;
+  const account = state.account_type === "configured" ? "Configured" : state.account_email;
   get("auth-status").textContent = !state.agent_logged_in
     ? "No user login"
     : account;
-  get("auth-role").textContent = state.account_role || "";
-  get("auth-role").hidden = !state.agent_logged_in || state.account_type === "configured";
-  get("signout-button").hidden = !state.agent_logged_in;
-  get("auth-app-status").textContent = state.application_status === "signed_out"
-    ? "Last Grants action: signed out" : state.application_status === "signed_in" ? "Logged in to Grants" : "";
-  get("auth-app-status").hidden = !state.agent_logged_in || !state.application_status;
   get("default-account-help").textContent = state.configured_account
     ? "Sign in to the agent and Grants together using the configured Grants credentials."
     : "No configured account credentials are loaded; select your account or update local settings.";
@@ -79,14 +127,15 @@ function renderState(state) {
   get("personal-url").required = !state.qa_configured;
   get("auth-status").title = state.agent_logged_in
     ? (state.saved_auth
-      ? "The selected agent account has a saved Grants login. Reports keeps one browser for its complete flow."
-      : "The Grants session needs refreshing. Sign in again to verify your credentials.")
+      ? "The selected agent account has an active Grants login. All modules share its browser."
+      : "Use Check sign-in in the Sign-in module to sign in to Grants again.")
     : "No agent account is selected.";
   get("auth-button").textContent = state.agent_logged_in ? "Switch account" : "Sign in";
   document.querySelector(".auth-indicator").classList.toggle("saved", state.agent_logged_in && state.saved_auth);
   get("suite-count").hidden = false;
   get("suite-count").textContent = state.suites.length;
   if (suitesChanged) renderSuites();
+  updateSignOutControls();
   if (!state.runs.some((run) => run.run_id === activeRunId)) {
     activeRunId = state.runs[0]?.run_id || null;
   }
@@ -139,6 +188,8 @@ function renderSuites() {
       const control = element("button", undefined, "suite");
       if (suite.scenario_type === "positive") control.classList.add("suite-positive");
       control.title = suite.manual || suite.summary;
+      control.dataset.suiteId = suite.id;
+      control.dataset.availableTitle = control.title;
       const icon = element("span", suite.manual ? "○" : "▤", "suite-icon");
       icon.setAttribute("aria-hidden", "true");
       const label = element("span");
@@ -163,6 +214,18 @@ function renderSuites() {
   }
   if (!sections.length) sections.push(element("p", "No checks match your search.", "empty-runs"));
   get("suites").replaceChildren(...sections);
+  updateSignOutControls();
+}
+
+function assetUrl(url) {
+  if (!assetCache.has(url)) {
+    const pending = agentFetch(url).then(async (response) => {
+      if (!response.ok) throw new Error("This file is unavailable in this agent window.");
+      return URL.createObjectURL(await response.blob());
+    }).catch((error) => { assetCache.delete(url); throw error; });
+    assetCache.set(url, pending);
+  }
+  return assetCache.get(url);
 }
 
 function screenshotButton(run) {
@@ -170,7 +233,8 @@ function screenshotButton(run) {
   button.type = "button";
   const image = element("img");
   image.alt = "";
-  image.src = run.screenshot;
+  const screenshot = assetUrl(run.screenshot);
+  screenshot.then((url) => { image.src = url; }).catch(() => { image.alt = "Screenshot unavailable"; });
   button.append(image, element("span", run.full_page_proof ? "View full-page screenshot" : "View screenshot"));
   button.addEventListener("click", () => {
     get("proof-heading").textContent = (run.title || labelFor(run.suite_id)) + " · Screenshot";
@@ -189,7 +253,10 @@ function screenshotButton(run) {
       ? " Other client or project records and account details are covered in this full-page capture."
       : "");
     get("proof-preview").alt = run.sample_client || (run.title || labelFor(run.suite_id));
-    get("proof-preview").src = run.screenshot;
+    get("proof-preview").removeAttribute("src");
+    screenshot.then((url) => { get("proof-preview").src = url; }).catch(() => {
+      get("proof-caption").textContent = "This screenshot is unavailable in this agent window.";
+    });
     get("proof-dialog").showModal();
   });
   return button;
@@ -271,7 +338,16 @@ function renderRuns() {
     const links = element("div", undefined, "artifacts");
     for (const artifact of run.artifacts) {
       const link = element("a", artifact.label);
-      link.href = artifact.url;
+      link.href = "#";
+      link.addEventListener("click", async (event) => {
+        event.preventDefault();
+        try {
+          const download = element("a");
+          download.href = await assetUrl(artifact.url);
+          download.download = artifact.filename || artifact.label;
+          download.click();
+        } catch (error) { appendMessage("agent", error.message); }
+      });
       links.append(link);
     }
     technical.append(links);
@@ -307,10 +383,11 @@ function scrollChat() {
 
 function setBusy(value) {
   busy = value;
-  for (const control of document.querySelectorAll(".suite, .suggestions button, .delete-kept, .client-create-actions button, #send, #auth-button, #signout-button, #last-button, #rerun-button")) {
+  for (const control of document.querySelectorAll(".suite, .suggestions button, .delete-kept, .client-create-actions button, .report-create-project, #send, #auth-button, #signout-button, #last-button, #rerun-button")) {
     control.disabled = busy;
   }
   for (const control of get("account-dialog").querySelectorAll("input, button")) control.disabled = busy;
+  updateSignOutControls();
   get("activity").textContent = busy ? "Request in progress" : "";
   if (!busy) updateRecoveryControls();
 }
@@ -663,12 +740,23 @@ function showClientAction(message, action) {
     input.value = choice.name;
     input.disabled = Boolean(choice.reason);
     if (!input.disabled) firstField ||= input;
-    const label = element("label", undefined, "client-picker-option");
+    const label = element("label", undefined, "client-picker-option" + (choice.no_projects ? " project-empty" : ""));
     const description = element("span", choice.name);
     const note = choice.reason || choice.note;
     if (note) description.append(element("small", note));
     label.append(input, description);
-    list.append(label);
+    if (choice.can_create_project) {
+      const row = element("div", undefined, "client-picker-row");
+      const create = element("button", "Create project", "quiet-button report-create-project");
+      create.type = "button";
+      create.disabled = busy;
+      create.setAttribute("aria-label", "Create project for " + choice.name);
+      create.addEventListener("click", () => submit("/api/chat", {
+        message: "Create project for this client", client_action: action.token, client_names: [choice.name],
+      }, "Create project for " + choice.name, "Opening project creation…"));
+      row.append(label, create);
+      list.append(row);
+    } else list.append(label);
   }
   fields.append(list);
   if (firstField) {
@@ -731,12 +819,22 @@ function followProgress(pending, operation) {
 
 async function submit(path, payload, display, waiting) {
   if (busy) return;
+  const signoutChat = path === "/api/chat" && isSignOutRequest(payload.message);
+  const agentSignoutChat = signoutChat && /(?:of|from) (?:the )?agent(?: please)?[?.!]*$/i.test(payload.message.trim());
+  const agentSignout = (path === "/api/session" && payload.mode === "signout") || agentSignoutChat;
+  const grantsSignout = signoutChat && !agentSignoutChat;
+  if ((agentSignout && !latestState?.agent_logged_in) ||
+      (grantsSignout && !(latestState?.agent_logged_in && latestState?.saved_auth))) {
+    appendMessage("agent", noSignedInUser);
+    return;
+  }
   if (path !== "/api/session" && !latestState?.agent_logged_in) {
     appendMessage("agent", "Choose the configured account or your own account before running checks.");
     get("account-dialog").showModal();
     return;
   }
   setBusy(true);
+  stateVersion += 1;
   appendMessage("user", display);
   const pending = appendMessage("agent", waiting, true);
   const operation=crypto.randomUUID();
@@ -806,8 +904,6 @@ function send(message, display = message) {
 
 async function selectAccount(payload, label) {
   if (busy) return;
-  closeClientForm();
-  closeClientChoice();
   const signingIn = ["default", "personal"].includes(payload.mode);
   get("account-error").hidden = true;
   get("account-progress").hidden = !signingIn;
@@ -815,6 +911,16 @@ async function selectAccount(payload, label) {
     const result = await submit("/api/session", payload, label,
       signingIn ? "Verifying your credentials in Grants…" : "Signing out of the agent…");
     if (result) {
+      closeClientForm();
+      closeClientChoice();
+      stopRecoveryPolling();
+      recoveryNode = null;
+      recoveryPhase = null;
+      get("messages").replaceChildren();
+      appendMessage("agent", result.reply);
+      get("proof-dialog").close();
+      get("proof-preview").removeAttribute("src");
+      get("message").value = "";
       get("account-dialog").close();
       get("personal-form").reset();
       get("message").focus({ preventScroll: true });
@@ -829,8 +935,10 @@ async function selectAccount(payload, label) {
 }
 
 async function refresh() {
+  const version = stateVersion;
   try {
-    renderState(await request("/api/state"));
+    const state = await request("/api/state");
+    if (!busy && version === stateVersion) renderState(state);
   } catch {
     get("provider").textContent = "Local agent unavailable";
     appendMessage("agent", "The browser could not reach the local agent. Check its server terminal and refresh.");

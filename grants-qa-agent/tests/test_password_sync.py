@@ -138,15 +138,17 @@ class PasswordSyncTests(unittest.TestCase):
         auth.parent.mkdir(parents=True)
         auth.write_text('{}')
         auth.with_suffix('.owner').write_text('old login')
-        self.app.configured_auth.verified_key = b'verified'
+        session.configured_auth.verified_key = b'verified'
         self.job(session)
         snapshot(session)
         self.assertFalse(auth.exists())
         self.assertFalse(auth.with_suffix('.owner').exists())
-        self.assertIsNone(self.app.configured_auth.verified_key)
+        self.assertIsNone(session.configured_auth.verified_key)
 
     def test_update_password_uses_private_stdin_and_is_an_interactive_action(self):
         session = self.session()
+        # This check covers the legacy CLI transport; web-worker reuse is exercised separately.
+        session.runner.browser_session = None
         process = MagicMock()
         process.stdin = io.StringIO()
         with patch('qa_agent.recovery.stage_checkout'), patch('qa_agent.recovery.threading.Thread'), \

@@ -17,7 +17,7 @@ REPORT_METHODS = {
     'report.semiannual.create': 'completeSemiannual',
     'report.technical.create': 'completeSemiannual',
     'report.financial.create': 'completeSemiannual',
-    'report.annual.draft': 'draftAnnual',
+    'report.annual.draft': 'completeAnnual',
     'report.upload.attachment': 'checkAttachment',
 }
 
@@ -32,12 +32,12 @@ REPORT_OPTIONS = {
 def generated_report_fields():
     return {'name_title': 'Report Contact', 'telephone': f'(202) 555-01{secrets.randbelow(100):02d}',
             'email': 'report@example.com', 'cert_date': date.today().isoformat(),
-            'signature': 'Report Contact', 'clearance_date': date.today().isoformat()}
+            'signature': 'Report Contact'}
 
 
 def validated_report_fields(fields):
     result = {}
-    for key in ('name_title', 'telephone', 'email', 'cert_date', 'signature', 'clearance_date'):
+    for key in ('name_title', 'telephone', 'email', 'cert_date', 'signature'):
         value = fields.get(key, '')
         if not isinstance(value, str) or not value.strip() or len(value) > 254 or any(c in value for c in '\x00\r\n'):
             raise ValueError('Complete the report certification fields.')
@@ -48,7 +48,7 @@ def validated_report_fields(fields):
     result['telephone'] = f'({digits[:3]}) {digits[3:6]}-{digits[6:]}'
     if not re.fullmatch(r'[^\s@]+@[^\s@]+\.[^\s@]+', result['email']) or result['email'].lower().endswith(('.test', '.invalid', '.localhost')):
         raise ValueError('Enter a valid report email, such as report@example.com.')
-    for key in ('cert_date', 'clearance_date'):
+    for key in ('cert_date',):
         try:
             if date.fromisoformat(result[key]).isoformat() != result[key]:
                 raise ValueError
@@ -62,7 +62,7 @@ def report_options(runner, client, project, browser_id):
     return runner.get_run_result(runner._run(REPORT_OPTIONS, browser_id=browser_id, report_fields=fields))
 
 
-def run_report(runner, suite_id, client, project, fields, period, browser_id, completed=(), *, allow_submitted=False):
+def run_report(runner, suite_id, client, project, fields, period, browser_id, completed=(), *, allow_submitted=False, annual_draft_only=False):
     if suite_id not in REPORT_METHODS:
         raise ValueError('Choose a report action from Reports.')
     scope = {'client': runner._client_name(client), 'project': runner._client_name(project, 'project name')}
@@ -83,11 +83,11 @@ def run_report(runner, suite_id, client, project, fields, period, browser_id, co
         if not scope['period'] or (scope['year'] and not re.fullmatch(r'\d{4}', scope['year'])):
             raise ValueError('Choose an available reporting period.')
         scope['type'] = period['type']
-    allowed_steps = {'Milestones', 'Network', 'Infrastructure', 'Workforce', 'Collaborators', 'Certification', 'Baseline submitted', 'Baseline downloaded', 'Budget', 'BABA Addendum', 'Report Details', 'Financial Transactions', 'Indirect Expense', 'Remarks & Attachments', 'Addendum A', 'Addendum B', 'Addendum C', 'Annual Report'}
+    allowed_steps = {'Milestones', 'Network', 'Infrastructure', 'Workforce', 'Collaborators', 'Certification', 'Baseline submitted', 'Baseline downloaded', 'Budget', 'BABA Addendum', 'Report Details', 'Financial Transactions', 'Indirect Expense', 'Remarks & Attachments', 'Addendum A', 'Addendum B', 'Addendum C', 'Annual Report', 'Annual report submitted'}
     if not isinstance(completed, (list, tuple)) or any(not isinstance(step, str) or step not in allowed_steps for step in completed):
         raise ValueError('The report resume state is invalid.')
     scope['completed_sections'] = json.dumps(list(completed))
-    scope['allow_submitted'] = 'true' if allow_submitted else 'false'
+    scope['allow_submitted'] = 'true' if allow_submitted or (suite_id == 'report.annual.draft' and not annual_draft_only and 'Annual report submitted' in completed) else 'false'
     if suite_id == 'report.upload.attachment' and fields.get('upload_base64'):
         try:
             content = base64.b64decode(fields['upload_base64'], validate=True)
@@ -101,6 +101,10 @@ def run_report(runner, suite_id, client, project, fields, period, browser_id, co
         scope['upload_bytes'] = content
     suite = dict(runner.catalog.require(suite_id))
     suite.pop('manual', None)
-    suite.update({'class': 'tests.ReportActionsTest', 'method': REPORT_METHODS[suite_id],
+    suite.update({'class': 'tests.ReportActionsTest', 'method': 'draftAnnual' if suite_id == 'report.annual.draft' and annual_draft_only else REPORT_METHODS[suite_id],
                   'auth': 'credentials', 'timeout_seconds': 1200, 'proof': 'report-completed.jpg'})
+    if suite_id == 'report.annual.draft' and annual_draft_only:
+        suite.update(title='Save annual report draft',
+                     verifies='The selected annual report draft was filled and saved.',
+                     assertion='The selected annual report draft could not be saved.')
     return runner._run(suite, browser_id=browser_id, report_fields=scope)

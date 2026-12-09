@@ -52,10 +52,20 @@ public class ProjectPage {
         java.time.LocalDate selectedAward = dates.set(dateButton("Award Received Date"), award, selectedStart, selectedEnd);
         return java.util.List.of(selectedStart, selectedEnd, selectedAward);
     }
+    public java.time.LocalDate updateEnvironmentalClearanceDate() {
+        return updateEnvironmentalClearanceDate(null);
+    }
     public java.time.LocalDate updateEnvironmentalClearanceDate(java.time.LocalDate preferred) {
         Locator form = page.locator("#projectName").locator("xpath=ancestor::form[1]");
+        var format = java.time.format.DateTimeFormatter.ofPattern("M/d/uuuu");
+        var start = java.time.LocalDate.parse(dateButton("Period of Performance Start Date").innerText().strip(), format);
+        var end = java.time.LocalDate.parse(dateButton("Period of Performance End Date").innerText().strip(), format);
+        var earliest = start.plusDays(1);
+        var latest = end.minusDays(1);
+        if (earliest.isAfter(latest)) throw new IllegalStateException("QA_DATE_UNAVAILABLE");
+        if (preferred == null) preferred = start.plusDays(java.time.temporal.ChronoUnit.DAYS.between(start, end) / 2);
         java.time.LocalDate selected = new base.DatePicker(page).set(
-                dateButton("Environmental Clearance Date"), preferred, null, null);
+                dateButton("Environmental Clearance Date"), preferred, earliest, latest);
         try {
             Locator update = form.getByRole(AriaRole.BUTTON,
                     new Locator.GetByRoleOptions().setName("Update").setExact(true));

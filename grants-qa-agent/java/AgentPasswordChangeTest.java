@@ -10,7 +10,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Scanner;
+import base.AgentInput;
 import java.util.Set;
 import java.util.regex.Pattern;
 import org.testng.annotations.Test;
@@ -18,6 +18,7 @@ import pages.LoginPage;
 import pages.UpdatePasswordPage;
 
 public class AgentPasswordChangeTest extends BaseTest {
+    private java.util.function.Consumer<Response> responseListener;
     private boolean submitted;
     private boolean succeeded;
     private String responseMessage = "";
@@ -62,22 +63,24 @@ public class AgentPasswordChangeTest extends BaseTest {
 
     @Test
     public void changePassword() {
-        try (Scanner input = new Scanner(System.in)) {
-            if (!input.hasNextLine()) return;
-            JsonObject account = new Gson().fromJson(input.nextLine(), JsonObject.class);
+        try {
+            JsonObject account = AgentInput.next();
+            if (account == null) return;
             String email = account.remove("email").getAsString();
             String loginPassword = account.remove("password").getAsString();
             operation = "sign-in";
-            new LoginPage(page).login(email, loginPassword);
+            if (!Boolean.getBoolean("qa.agent.session")) {
+                new LoginPage(page).login(email, loginPassword);
+                QaEnvironment.assertDashboard(page);
+            }
             loginPassword = null;
             account = null;
-            QaEnvironment.assertDashboard(page);
             operation = "open-password-settings";
             new UpdatePasswordPage(page).openUpdatePasswordPaath();
             operation = "await-password-form";
             page.locator("#currentPassword").waitFor();
 
-            page.onResponse(response -> {
+            responseListener = response -> {
                 String path = java.net.URI.create(response.url()).getPath().toLowerCase();
                 if (!operation.equals("submit-password-change") || !path.contains("password")
                         || !Set.of("POST", "PUT", "PATCH").contains(response.request().method())) return;
@@ -88,10 +91,11 @@ public class AgentPasswordChangeTest extends BaseTest {
                     if (!succeeded && !responseMessage.isBlank()) apiMessages = List.of(responseMessage);
                 } catch (RuntimeException ignored) {}
                 submitted = true;
-            });
+            };
+            page.onResponse(responseListener);
             event("password", "Enter your current password, new password, and confirmation.", List.of());
-            while (input.hasNextLine()) {
-                JsonObject command = new Gson().fromJson(input.nextLine(), JsonObject.class);
+            JsonObject command;
+            while ((command = AgentInput.next()) != null) {
                 String action = command.get("action").getAsString();
                 if (action.equals("cancel")) return;
                 if (!action.equals("reset")) continue;
@@ -154,6 +158,7 @@ public class AgentPasswordChangeTest extends BaseTest {
             // Keep account credentials and private form values out of reports and chat.
             event("error", "The password-change browser could not continue. Start the action again.", List.of());
         } finally {
+            if (responseListener != null) page.offResponse(responseListener);
             try { page.locator("input").evaluateAll("inputs => inputs.forEach(input => { input.value = ''; })"); }
             catch (Throwable ignored) {}
         }

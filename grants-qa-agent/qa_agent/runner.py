@@ -16,7 +16,7 @@ from pathlib import Path
 from threading import Lock
 from urllib.parse import urlsplit
 
-from .catalog import CLIENT_CREATE_ID, CLIENT_EDIT_ID, KEPT_CLIENT_NAME_PATTERN, PROFILE_UPDATE_ID, PROJECT_EDIT_ID, PROJECT_DELETE_ID
+from .catalog import CLIENT_CREATE_ID, CLIENT_EDIT_ID, KEPT_CLIENT_NAME_PATTERN, NO_SIGNED_IN_USER, PROFILE_UPDATE_ID, PROJECT_EDIT_ID, PROJECT_DELETE_ID, SIGN_OUT_ID
 from .results import read_report
 from .workspace import UNAUTHENTICATED_TESTS, stage_checkout
 
@@ -126,7 +126,7 @@ CLIENT_NAME = re.compile(KEPT_CLIENT_NAME_PATTERN, re.IGNORECASE)
 
 class Runner:
     def __init__(self, catalog, env=None, storage=None, client_override=None, retained_storage=None, auth_storage=None,
-                 *, auth_lock=None, reservation_storage=None):
+                 *, auth_lock=None, reservation_storage=None, headless=False, browser_id=None, persistent_browser=False):
         self.catalog = catalog
         self.base_env = os.environ if env is None else env
         self.storage = storage or APP_ROOT / "target" / "qa-agent"
@@ -137,10 +137,28 @@ class Runner:
         self.client_override = client_override
         self.progress_context = None
         self.report_session = None
+        self.browser_session = None
+        self.persistent_browser = persistent_browser
         self.visible_client_cancel = False
+        self.headless = headless
+        self.browser_id = browser_id
+        if persistent_browser:
+            self._new_browser_session()
         self.repo = Path(self.base_env.get("GRANTS_REPO") or APP_ROOT.parent / "Grants-Automation-agent").expanduser()
 
+    def _new_browser_session(self):
+        from .agent_browser import AgentBrowserSession
+        self.browser_session = AgentBrowserSession(self, self.browser_id)
+
+    def close_browser_session(self):
+        self.end_report_session()
+        if self.browser_session is not None:
+            self.browser_session.close()
+
     def begin_report_session(self, browser_id):
+        if self.persistent_browser:
+            self.report_session = self.browser_session
+            return
         if self.report_session is not None and self.report_session.can_reuse(browser_id, self.environment()):
             return
         self.end_report_session()
@@ -149,7 +167,8 @@ class Runner:
 
     def end_report_session(self):
         if self.report_session is not None:
-            self.report_session.close()
+            if self.report_session is not self.browser_session:
+                self.report_session.close()
             self.report_session = None
 
     def environment(self):
@@ -181,9 +200,9 @@ class Runner:
         from .report_runs import report_options
         return report_options(self, client, project, browser_id)
 
-    def run_report(self, suite_id, client, project, fields, period, browser_id, completed=(), *, allow_submitted=False):
+    def run_report(self, suite_id, client, project, fields, period, browser_id, completed=(), *, allow_submitted=False, annual_draft_only=False):
         from .report_runs import run_report
-        return run_report(self, suite_id, client, project, fields, period, browser_id, completed, allow_submitted=allow_submitted)
+        return run_report(self, suite_id, client, project, fields, period, browser_id, completed, allow_submitted=allow_submitted, annual_draft_only=annual_draft_only)
 
     def run_suite(self, suite_id, rerun_of=None):
         from .report_runs import REPORT_METHODS
@@ -200,12 +219,20 @@ class Runner:
         if suite_id == PROJECT_DELETE_ID:
             raise ValueError("Choose Delete a project in Grants QA, select its client and project, and confirm deletion.")
         suite = self.catalog.require(suite_id)
+        if suite_id == 'auth.login.valid':
+            self._prepare_sign_in_browser()
         run_id = self._run(suite, rerun_of)
         if suite_id == CLIENT_CREATE_ID and self.get_run_result(run_id)["stage"] == "duplicate":
             return self._run(suite, rerun_of)
         return run_id
 
+    def _prepare_sign_in_browser(self):
+        if self.persistent_browser and (self.browser_session.closed or not self.browser_session.can_reuse(self.browser_id, self.environment())):
+            self.close_browser_session()
+            self._new_browser_session()
+
     def refresh_auth(self):
+        self._prepare_sign_in_browser()
         return self._run(AUTH_SUITE)
 
     def create_named_client(self, fields, browser_id=None):
@@ -289,14 +316,26 @@ class Runner:
         project_id = str(1000 + int(uuid.uuid4().hex[:12], 16) % 9000)
         earliest = date(options["first_year"], 1, 1)
         latest = date(options["last_year"], 12, 31)
-        start = min(max(date.today() - timedelta(days=30), earliest), latest - timedelta(days=30))
-        end = min(start + timedelta(days=120), latest)
+        # Vary dates while keeping exactly two or three April/October periods.
+        start_floor = max(earliest, date.today() - timedelta(days=1095))
+        start_ceiling = min(date(options["last_year"], 3, 31), date.today() - timedelta(days=365))
+        if start_floor > start_ceiling:
+            start_floor, start_ceiling = earliest, date(options["last_year"], 3, 31)
+        start = start_floor + timedelta(days=secrets.randbelow((start_ceiling - start_floor).days + 1))
+        first_report = next(day for year in range(start.year, start.year + 2)
+                            for month in (4, 10) if (day := date(year, month, 1)) > start)
+        second_report = date(first_report.year + (first_report.month == 10),
+                             4 if first_report.month == 10 else 10, 1)
+        third_report = date(first_report.year + 1, first_report.month, 1)
+        end_floor = first_report + timedelta(days=90)
+        end_ceiling = min(third_report - timedelta(days=1), latest)
+        end = end_floor + timedelta(days=secrets.randbelow((end_ceiling - end_floor).days + 1))
         return {
             "name": f"Project {project_id}",
             "description": "Sample Grants project.",
             "award_id": f"PROJECT-{project_id}", "uei": uuid.uuid4().hex[:12].upper(),
             "start": start.isoformat(), "end": end.isoformat(),
-            "award_received": (start + timedelta(days=14)).isoformat(), "clearance": "",
+            "award_received": (start + timedelta(days=secrets.randbelow(min(90, (end - start).days) + 1))).isoformat(), "clearance": "",
             "status": secrets.choice(options["statuses"])["value"],
         }
 
@@ -465,6 +504,7 @@ class Runner:
         return result
 
     def _run(self, suite, rerun_of=None, sample_target=None, client_fields=None, browser_id=None, project_fields=None, report_fields=None):
+        browser_id = browser_id or self.browser_id
         run_id = uuid.uuid4().hex
         folder = self.storage / "runs" / run_id
         folder.mkdir(parents=True, mode=0o700)
@@ -497,7 +537,7 @@ class Runner:
             "evidence": self._evidence(folder),
             "proof": proof,
             "full_page_proof": bool(proof),
-            "private": client_fields is not None or project_fields is not None or report_fields is not None or suite["id"] == LIST_CLIENTS["id"],
+            "private": bool(browser_id) or client_fields is not None or project_fields is not None or report_fields is not None or suite["id"] == LIST_CLIENTS["id"],
             "browser_id": browser_id,
         } | outcome
         if client_fields and "name" in client_fields and result["outcome"] == "passed":
@@ -533,6 +573,11 @@ class Runner:
         return run_id
 
     def _execute(self, suite, selector, folder, sample_target=None, client_fields=None, project_fields=None, report_fields=None):
+        if suite["id"] == SIGN_OUT_ID and not self.has_saved_auth():
+            return self._blocked("authentication", NO_SIGNED_IN_USER)
+        if (self.persistent_browser and suite['id'] != AUTH_SUITE['id'] and
+                suite['class'] not in UNAUTHENTICATED_TESTS and not self.has_saved_auth()):
+            return self._blocked('authentication', 'Sign in to Grants using Check sign-in in the Sign-in module before performing this action.')
         if suite.get("manual"):
             return self._blocked("prerequisite", suite["manual"])
         if self.report_session is not None:
@@ -543,7 +588,9 @@ class Runner:
         settings = self.environment()
         origin = self._origin(settings)
         client = settings.get("GRANTS_TEST_CLIENT", "").strip()
-        project = suite["class"] == "tests.ProjectTest" and project_fields is None and suite["id"] != "project.create.required"
+        # Validation checks use an available client without requiring the configured project fixture.
+        project = (suite["class"] == "tests.ProjectTest" and project_fields is None
+                   and suite["id"] not in {"project.create.required", "project.create.uei"})
         profile_update = suite["id"] == PROFILE_UPDATE_ID
         unauthenticated = suite["class"] in UNAUTHENTICATED_TESTS
         needs_session = not unauthenticated and suite.get("auth") == "session"
@@ -554,13 +601,17 @@ class Runner:
             return self._blocked("fixture", "Create a dedicated QA client in Grants, then enter its exact name under Account before running project checks.")
         needs_credentials = (suite["id"] == "auth.login.valid" if unauthenticated
                              else refresh or suite.get("auth") in {"credentials", "session"})
-        capture_auth = needs_credentials and not unauthenticated and not refresh and suite["id"] != "dashboard.session.logout"
+        grants_login = self.persistent_browser and suite["id"] == "auth.login.valid"
+        capture_auth = (grants_login or (needs_credentials and not unauthenticated and not refresh)) and suite["id"] != SIGN_OUT_ID
         if needs_credentials and not all(settings.get(name, "").strip() for name in ("GRANTS_EMAIL", "GRANTS_PASSWORD")):
             return self._blocked("credentials", "Set GRANTS_EMAIL and GRANTS_PASSWORD for the QA account.")
 
-        auth_file = None if unauthenticated else self.saved_auth_path(origin)
-        if refresh:
+        auth_file = None if unauthenticated and not grants_login else self.saved_auth_path(origin)
+        if refresh or grants_login:
             auth_file.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            with self.auth_lock:
+                auth_file.unlink(missing_ok=True)
+                auth_file.with_suffix('.owner').unlink(missing_ok=True)
         if needs_session:
             with self.auth_lock:
                 if not auth_file.is_file():
@@ -596,7 +647,8 @@ class Runner:
         reports = folder / "surefire"
         with tempfile.TemporaryDirectory(prefix="java-", dir=self.storage) as temp:
             workspace = Path(temp)
-            stage_checkout(self.repo, workspace)
+            if self.browser_session is None:
+                stage_checkout(self.repo, workspace)
             active_auth = workspace / "playwright-state.json"
             if needs_session:
                 active_auth.write_bytes(saved_state)
@@ -616,7 +668,8 @@ class Runner:
             if needs_session or refresh:
                 command.append(f"-Dqa.auth.file={active_auth}")
             if capture_auth:
-                command.append(f"-Dqa.auth.output={active_auth}")
+                output_key = 'qa.agent.auth.output' if grants_login else 'qa.auth.output'
+                command.append(f"-D{output_key}={active_auth}")
             if suite["id"] in RUN_DATA_FIELDS or report_fields is not None:
                 command.append(f"-Dqa.run.data.file={folder / 'run-data.json'}")
             if suite["id"] == "client.create.cancel" and self.visible_client_cancel:
@@ -634,6 +687,10 @@ class Runner:
                 command.append(f"-Dqa.delete.client.receipt={receipt}")
             if suite["id"] == "report.flow.full" or report_fields is not None:
                 command.append("-Dqa.workflow.visible=true")
+            if self.headless:
+                command.append("-Dqa.browser.headless=true")
+            else:
+                command.append("-Dqa.browser.visible=true")
             command.append("test")
             exclusions = {"OPENAI_API_KEY", "OPENAI_MODEL", "GEMMA_CHAT_URL", "QA_MODEL_PROVIDER"}
             if not needs_credentials:
@@ -655,25 +712,35 @@ class Runner:
                     upload.write_bytes(report_fields["upload_bytes"])
                     upload.chmod(0o600)
                     env["QA_REPORT_UPLOAD_PATH"] = str(upload)
-            with (folder / "maven.log").open("wb") as log:
-                process = subprocess.Popen(command, cwd=workspace, env=env, stdin=subprocess.DEVNULL,
-                                           stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
-                try:
-                    exit_code = process.wait(timeout=timeout)
-                except subprocess.TimeoutExpired:
-                    self._stop(process)
-                    return self._blocked("timeout", f"The run exceeded its {timeout:g}-second deadline.")
-                except KeyboardInterrupt:
-                    self._stop(process)
-                    return self._blocked("interrupted", "The tester stopped this run.")
-                finally:
-                    if suite["id"] == DELETE_SELECTED_CLIENTS["id"]:
-                        deleted = self._read_run_data(folder)
-                        if isinstance(deleted, dict):
-                            self._remove_kept_receipts(account_identity,
-                                                       {name for name, status in deleted.items() if status == "deleted"})
-
-            report = read_report(reports / "testng-results.xml", suite, exit_code)
+            if self.browser_session is not None:
+                properties = {argument[2:].partition('=')[0]: argument.partition('=')[2]
+                              for argument in command if argument.startswith('-D') and '=' in argument}
+                action_env = {key: str(value) for key, value in env.items()
+                              if key.startswith(('QA_NEW_CLIENT_', 'QA_PROJECT_', 'QA_REPORT_'))}
+                report = self.browser_session.execute(suite, folder, properties=properties, action_env=action_env)
+                if suite['id'] == DELETE_SELECTED_CLIENTS['id']:
+                    deleted = self._read_run_data(folder)
+                    if isinstance(deleted, dict):
+                        self._remove_kept_receipts(account_identity, {name for name, status in deleted.items() if status == 'deleted'})
+            else:
+                with (folder / "maven.log").open("wb") as log:
+                    process = subprocess.Popen(command, cwd=workspace, env=env, stdin=subprocess.DEVNULL,
+                                               stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+                    try:
+                        exit_code = process.wait(timeout=timeout)
+                    except subprocess.TimeoutExpired:
+                        self._stop(process)
+                        return self._blocked("timeout", f"The run exceeded its {timeout:g}-second deadline.")
+                    except KeyboardInterrupt:
+                        self._stop(process)
+                        return self._blocked("interrupted", "The tester stopped this run.")
+                    finally:
+                        if suite["id"] == DELETE_SELECTED_CLIENTS["id"]:
+                            deleted = self._read_run_data(folder)
+                            if isinstance(deleted, dict):
+                                self._remove_kept_receipts(account_identity,
+                                                           {name for name, status in deleted.items() if status == "deleted"})
+                report = read_report(reports / "testng-results.xml", suite, exit_code)
             if needs_session and report.pop("auth_expired", False):
                 owner = auth_file.with_suffix(".owner")
                 with self.auth_lock:
@@ -692,6 +759,10 @@ class Runner:
                     auth_file.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
                     active_auth.replace(auth_file)
                     owner_file.replace(auth_file.with_suffix(".owner"))
+            if suite['id'] == SIGN_OUT_ID and report['outcome'] == 'passed':
+                with self.auth_lock:
+                    auth_file.unlink(missing_ok=True)
+                    auth_file.with_suffix('.owner').unlink(missing_ok=True)
             if keep and receipt.is_file():
                 report.update(sample_client=client_fields["name"], sample_state="kept")
             if suite["id"] == DELETE_NAMED_CLIENT["id"] and report["outcome"] == "passed":

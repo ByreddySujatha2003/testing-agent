@@ -281,7 +281,7 @@ class ActionScopeBrowserTests(unittest.TestCase):
                         page.goto(f'http://127.0.0.1:{server.server_port}')
                         expect(page.locator('#provider')).to_have_text('Gemma · Configured')
                         page.locator('#auth-button').click();page.locator('#use-default').click()
-                        expect(page.locator('#auth-status')).to_have_text('Configured account')
+                        expect(page.locator('#auth-status')).to_have_text('Configured')
                         page.locator('details[data-area="Reports"] > summary').click()
                         for kind in ('technical','financial'):
                             expect(page.get_by_role('button',name='Complete semiannual '+kind+' report',exact=True)).to_be_visible()

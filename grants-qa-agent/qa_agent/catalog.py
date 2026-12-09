@@ -17,6 +17,7 @@ KEPT_CLIENT_NAME_PATTERN = r"(?:Client [0-9]{2,3}|QA Client [0-9]{4}|QA Demo Cli
 PROFILE_OPEN_ID = "profile.details.edit"
 PROFILE_UPDATE_ID = "profile.phone.update"
 SIGN_OUT_ID = "dashboard.session.logout"
+NO_SIGNED_IN_USER = "Cannot sign out because no user is logged in."
 LEGACY_CLIENT_CREATION_IDS = frozenset({"client.create.saved", "client.create.keep"})
 
 

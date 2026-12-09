@@ -1,0 +1,5 @@
+sf424c-budget.xlsx is a synthetic construction budget for the SF424C attachment action.
+It contains the required Broadband Deployment sheet and twelve cost categories,
+with sample line items and matching category/direct totals. It contains no real
+recipient, contact, employee, or financial data. Grants accepts and processes this
+workbook; financial-remarks.xlsx is a different fixture and is not a valid SF424C.

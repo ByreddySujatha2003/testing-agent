@@ -13,16 +13,15 @@ import shutil
 import tempfile
 import threading
 import time
-from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit, parse_qs
-from weakref import WeakValueDictionary, finalize
+from weakref import finalize
 
 from .catalog import (CLIENT_CREATE_ID, CLIENT_DELETE_FORM_ID, CLIENT_EDIT_ID, CLIENT_FORM_ID, LEGACY_CLIENT_CREATION_IDS,
                       PROJECT_EDIT_ID, PROJECT_DELETE_ID, PROJECT_RENAME_CHECK_ID, SIGN_OUT_ID, Catalog)
 from .chat import Chat, client_creation_approach, kept_delete_request, named_delete_request, project_creation_request
-from .model_client import ModelClient, ProviderError
+from .model_client import LOCAL_GEMMA_PORT, ModelClient, ProviderError
 from .runner import (CLIENT_EDIT_FORM, CREATE_PROJECT, LIST_CLIENTS, NAMED_CLIENT_ACTIONS, PROJECT_EDIT_FORM,
                      PROJECT_FORM, PROJECT_LIST, Runner)
 
@@ -45,6 +44,7 @@ ARTIFACT_NAMES = {
 }
 MODEL_API_PATH = "/v1/chat/completions"
 SESSION_COOKIE = "grants_qa_session"
+SESSION_HEADER = "X-Grants-Session"
 SESSION_IDLE_SECONDS = 8 * 60 * 60
 REAUTHENTICATE = "Select your agent account again using Switch account at the top of Grants QA."
 CLIENT_CREATE_LABELS = {
@@ -109,6 +109,7 @@ class BrowserSession:
         self.default_runner = app.runner
         self.browser_id = browser_id
         self.browser_dir = app.runner.storage / "browsers" / browser_id
+        self.configured_auth = AccountAuth(self.browser_dir / "configured-auth")
         self.personal_preference = self.browser_dir / "personal"
         self.personal_auth = None
         self.account_type = ""
@@ -127,8 +128,8 @@ class BrowserSession:
 
     def configured_runner(self):
         return Runner(self.app.catalog, self.default_runner.base_env, self.browser_dir / "configured",
-                      self.client_override, self.browser_dir / "kept-clients", self.default_runner.auth_storage,
-                      auth_lock=self.default_runner.auth_lock,
+                      self.client_override, self.browser_dir / "kept-clients", self.configured_auth.storage,
+                      auth_lock=self.configured_auth.state_lock, headless=not self.app.visible_browser, browser_id=self.browser_id, persistent_browser=True,
                       reservation_storage=self.default_runner.reservation_storage)
 
     @property
@@ -141,25 +142,36 @@ class BrowserSession:
         if not self.account_type:
             raise ValueError("Choose the configured account or your own account using Sign in before running checks.")
 
+    def logged_in(self, settings=None):
+        try:
+            settings = self.runner.environment() if settings is None else settings
+            self.runner._origin(settings)
+            return (bool(self.account_type) and not self.signing_in and not self.needs_personal_login and
+                    all(settings.get(key, "").strip() for key in ("GRANTS_EMAIL", "GRANTS_PASSWORD")))
+        except ValueError:
+            return False
+
     def use_personal(self, email, password, grants_url=None):
         env = self.default_runner.environment()
         if grants_url:
             env["GRANTS_URL"] = grants_url
         env["GRANTS_URL"] = self.default_runner._origin(env)
         env.update(GRANTS_EMAIL=email, GRANTS_PASSWORD=password)
-        auth = self.app.personal_session(env)
         self.sign_out()
-        self.personal_auth = auth
         self.account_type = "personal"
         identity = hashlib.sha256(f'{env["GRANTS_URL"]}\n{email.casefold()}'.encode()).hexdigest()
+        auth = AccountAuth()
+        self.personal_auth = auth
         self.browser_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
         self.personal_preference.touch(mode=0o600)
         self.runner = Runner(self.chat.catalog, env, self.browser_dir / identity, self.client_override,
                              self.browser_dir / "kept-clients", auth.storage, auth_lock=auth.state_lock,
-                             reservation_storage=self.default_runner.reservation_storage)
+                             reservation_storage=self.default_runner.reservation_storage,
+                             headless=not self.app.visible_browser, browser_id=self.browser_id, persistent_browser=True)
         self.chat.runner = self.runner
 
     def expire_auth(self):
+        self.progress = None
         self.runner.end_report_session()
         self.recovery_requested = False
         self.recovery_request_only = False
@@ -169,6 +181,7 @@ class BrowserSession:
                 apply_password_result(self, self.recovery)
             self.recovery.close()
             self.recovery = None
+        self.runner.close_browser_session()
         self.personal_auth = None
         self.account_type = ""
         self.application_status = ""
@@ -209,9 +222,20 @@ class BrowserSession:
                             auth = self.runner.saved_auth_path()
                             auth.unlink(missing_ok=True)
                             auth.with_suffix('.owner').unlink(missing_ok=True)
-                        account_auth = self.personal_auth or self.app.configured_auth
+                        account_auth = self.personal_auth or self.configured_auth
                         account_auth.verified_key = None
+                        self.client_action = None
+                        self.client_choice = None
+                        self.runner.end_report_session()
                         break
+                    if result['suite_id'] == 'auth.login.valid' and result['outcome'] == 'passed':
+                        self.application_status = 'signed_in'
+                        account_auth = self.personal_auth or self.configured_auth
+                        account_auth.verified_key = self.app.credential_key(self.runner.environment())
+                    elif result['suite_id'] == 'auth.login.valid':
+                        self.application_status = 'signed_out'
+                        account_auth = self.personal_auth or self.configured_auth
+                        account_auth.verified_key = None
             return reply
         finally:
             self.chat.env = None
@@ -230,7 +254,7 @@ class BrowserSession:
 
     def sign_in(self, refresh=False, require_success=False):
         self.require_selected_account()
-        auth = self.personal_auth or self.app.configured_auth
+        auth = self.personal_auth or self.configured_auth
         settings = self.runner.environment()
         key = self.app.credential_key(settings)
         with auth.login_lock:
@@ -266,10 +290,9 @@ class WebApp:
         self.runner = runner if runner is not None else Runner(self.catalog)
         self.model = model if model is not None else ModelClient()
         self.sessions = {}
+        self.visible_browser = False
         self.session_lock = threading.Lock()
-        self.configured_auth = AccountAuth(self.runner.auth_storage, self.runner.auth_lock)
-        self.personal_auth = WeakValueDictionary()
-        self.auth_registry_lock = threading.Lock()
+        self.action_slots = threading.BoundedSemaphore(2)
         self.credential_secret = secrets.token_bytes(32)
         self.expose_artifacts = True
         self.browser_key = secrets.token_bytes(32)
@@ -278,21 +301,6 @@ class WebApp:
         account = (self.runner._origin(settings), settings.get("GRANTS_EMAIL", "").strip().casefold(),
                    settings.get("GRANTS_PASSWORD", ""))
         return hmac.digest(self.credential_secret, json.dumps(account).encode(), "sha256")
-
-    def personal_session(self, settings):
-        key = self.credential_key(settings)
-        try:
-            configured = self.credential_key(self.runner.environment())
-        except ValueError:
-            configured = None
-        if configured is not None and hmac.compare_digest(key, configured):
-            return self.configured_auth
-        with self.auth_registry_lock:
-            auth = self.personal_auth.get(key)
-            if auth is None:
-                auth = AccountAuth()
-                self.personal_auth[key] = auth
-            return auth
 
     def persist_browser_key(self):
         self.runner.storage.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -315,14 +323,12 @@ class WebApp:
 
     def browser_session(self, token):
         now = time.monotonic()
+        expired = []
         with self.session_lock:
             for key, session in tuple(self.sessions.items()):
                 if now - session.last_seen > SESSION_IDLE_SECONDS and session.turn_lock.acquire(blocking=False):
-                    try:
-                        session.expire_auth()
-                        del self.sessions[key]
-                    finally:
-                        session.turn_lock.release()
+                    del self.sessions[key]
+                    expired.append(session)
             browser_id = self._browser_id(token)
             new_token = None
             if browser_id is None:
@@ -337,7 +343,17 @@ class WebApp:
                     session.personal_preference.touch(mode=0o600)
                 self.sessions[browser_id] = session
             session.last_seen = now
+        # Closing a browser can take seconds. Never hold the registry lock while closing it.
+        for old_session in expired:
+            threading.Thread(target=self._expire_session, args=(old_session,), daemon=True).start()
         return session, new_token
+
+    @staticmethod
+    def _expire_session(session):
+        try:
+            session.expire_auth()
+        finally:
+            session.turn_lock.release()
 
     def state(self, session):
         provider = {"gemma": "Gemma", "openai": "OpenAI"}.get(self.model.provider, "Model")
@@ -352,9 +368,10 @@ class WebApp:
             runner._origin(env)
             qa_configured = True
             saved_auth = bool(session.account_type) and not session.needs_personal_login and runner.has_saved_auth(env)
-            agent_logged_in = (bool(session.account_type) and not session.signing_in and not session.needs_personal_login and
-                               bool(env.get("GRANTS_EMAIL", "").strip() and env.get("GRANTS_PASSWORD", "")))
-            saved_auth = saved_auth and agent_logged_in
+            agent_logged_in = session.logged_in(env)
+            worker = getattr(runner, 'browser_session', None)
+            worker_live = worker is None or (not worker.closed and (worker.process is None or worker.process.poll() is None))
+            saved_auth = saved_auth and agent_logged_in and worker_live
         except ValueError:
             env = {}
             saved_auth = False
@@ -373,6 +390,7 @@ class WebApp:
             kept = []
         return {
             "provider": provider, "model_configured": configured,
+            "browser_visible": self.visible_browser,
             "qa_configured": qa_configured, "saved_auth": saved_auth,
             "configured_account": configured_account,
             "agent_logged_in": agent_logged_in,
@@ -402,6 +420,8 @@ class WebApp:
                 }:
                     continue
                 browser_owns_run = browser_id and result.get("browser_id") == browser_id
+                if browser_id and result.get("browser_id") and not browser_owns_run:
+                    continue
                 if result.get("private") and not browser_owns_run and path.parent.name not in private_run_ids:
                     continue
                 artifacts = []
@@ -410,7 +430,8 @@ class WebApp:
                     filename = Path(name).name
                     label = ARTIFACT_NAMES.get(filename, "Screenshot")
                     if self.artifact(runner, path.parent.name, index, result):
-                        artifacts.append({"label": label, "url": f"/api/artifacts/{path.parent.name}/{index}"})
+                        artifacts.append({"label": label, "filename": filename,
+                                          "url": f"/api/artifacts/{path.parent.name}/{index}"})
                 screenshot = f"/api/proof/{path.parent.name}" if self.proof(runner, path.parent.name, result) else None
                 recent.append({key: result.get(key) for key in RUN_FIELDS} |
                               {"artifacts": artifacts, "screenshot": screenshot})
@@ -456,6 +477,9 @@ class WebApp:
 def make_server(port, app=None, env=None):
     env = os.environ if env is None else env
     access = WebAccess(env)
+    visible_browser = env.get("QA_WEB_VISIBLE_BROWSER", "").strip().lower() == "true"
+    if visible_browser and access.origin:
+        raise ValueError("Visible browsers are local-only. Start the local agent on your own device without QA_WEB_PUBLIC_ORIGIN.")
     if app is None:
         # Use the documented local account file unless an explicit file was selected.
         # Copy the launch environment; credentials are loaded only by Runner.
@@ -468,6 +492,7 @@ def make_server(port, app=None, env=None):
         app = WebApp(catalog, runner, ModelClient(env))
     if access.origin:
         app.expose_artifacts = False
+    app.visible_browser = visible_browser
     app.persist_browser_key()
     server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
     server.app = app
@@ -477,14 +502,17 @@ def make_server(port, app=None, env=None):
 
 class Handler(BaseHTTPRequestHandler):
     def _session(self):
-        cookie = SimpleCookie()
-        try:
-            cookie.load(self.headers.get("Cookie", ""))
-        except CookieError:
-            pass
-        morsel = cookie.get(SESSION_COOKIE)
-        session, token = self.server.app.browser_session(morsel.value if morsel else None)
-        self.session_cookie = token
+        token = self.headers.get(SESSION_HEADER)
+        # Only state initialization may create a window. Cookies are shared by tabs
+        # and must never select an agent account or authorize a run download.
+        if token == "new" and self.path == "/api/state" and self.command == "GET":
+            session, token = self.server.app.browser_session(None)
+            self.session_token = token
+            return session
+        if self.server.app._browser_id(token) is None:
+            self._json(409, {"error": "Refresh this agent window to start its private session."})
+            return None
+        session, _ = self.server.app.browser_session(token)
         return session
 
     def _origin(self):
@@ -510,14 +538,15 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(length))
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
-        token = getattr(self, "session_cookie", None)
+        token = getattr(self, "session_token", None)
         if token:
-            secure = "; Secure" if self._origin().startswith("https://") else ""
-            self.send_header("Set-Cookie", f"{SESSION_COOKIE}={token}; Path=/; Max-Age=2592000; HttpOnly; SameSite=Strict{secure}")
+            self.send_header(SESSION_HEADER, token)
+            self.send_header("Set-Cookie", f"{SESSION_COOKIE}=; Path=/; Max-Age=0; HttpOnly; SameSite=Strict")
+        self.send_header("Referrer-Policy", "no-referrer")
         if status == 401:
             self.send_header("WWW-Authenticate", 'Basic realm="Grants QA"')
         self.send_header("Content-Security-Policy",
-                         "default-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'")
+                         "default-src 'self'; img-src 'self' blob:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'")
         if disposition:
             self.send_header("Content-Disposition", disposition)
         self.end_headers()
@@ -542,6 +571,8 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/recovery":
             from .recovery import snapshot
             session = self._session()
+            if session is None:
+                return
             with session.turn_lock:
                 if not session.account_type:
                     return self._json(200, {"recovery": {"phase": "inactive", "email": "",
@@ -550,13 +581,20 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/progress":
             from .progress import snapshot
             session=self._session()
+            if session is None:
+                return
             operation=parse_qs(urlsplit(self.path).query).get('operation',[''])[0]
             return self._json(200,snapshot(session,operation))
         if path == "/api/state":
-            return self._json(200, self.server.app.state(self._session()))
+            session = self._session()
+            if session is None:
+                return
+            return self._json(200, self.server.app.state(session))
         match = re.fullmatch(r"/api/proof/([0-9a-f]{32})", path)
         if match:
             session = self._session()
+            if session is None:
+                return
             try:
                 session.require_selected_account()
                 result = session.chat.get_result(match[1])
@@ -571,6 +609,8 @@ class Handler(BaseHTTPRequestHandler):
         match = re.fullmatch(r"/api/artifacts/([0-9a-f]{32})/([0-9]{1,3})", path)
         if match:
             session = self._session()
+            if session is None:
+                return
             try:
                 session.require_selected_account()
                 result = session.chat.get_result(match[1])
@@ -611,13 +651,18 @@ class Handler(BaseHTTPRequestHandler):
 
         app = self.server.app
         session = self._session()
+        if session is None:
+            return
         if not session.turn_lock.acquire(blocking=False):
-            return self._json(409, {"error": "This browser already has a request in progress."})
+            return self._json(409, {"error": "This agent window already has a request in progress."})
+        if not app.action_slots.acquire(blocking=False):
+            session.turn_lock.release()
+            return self._json(503, {"error": "The agent is at capacity. Retry shortly; your account and selections are unchanged."})
         runner = session.runner
         from .progress import begin
-        progress=begin(session,self.headers.get("X-Grants-Progress"))
-        runner.visible_client_cancel = origin.startswith("http://")
+        progress = None
         try:
+            progress = begin(session, self.headers.get("X-Grants-Progress"))
             reply = self._handle_turn(session, payload)
             if (isinstance(reply, dict) and self.headers.get("X-Grants-Editors") != "1"
                     and ({"client_edit_form", "project_edit_form"}.intersection(reply)
@@ -636,15 +681,39 @@ class Handler(BaseHTTPRequestHandler):
         finally:
             runner.visible_client_cancel = False
             runner.progress_context = None
+            session.runner.progress_context = None
             if progress is not None:
                 progress.done = True
+            current_progress = getattr(session, "progress", None)
+            if current_progress is not None:
+                current_progress.done = True
             session.turn_lock.release()
+            app.action_slots.release()
         self._json(200, {"state": state} | (reply if isinstance(reply, dict) else {"reply": reply}))
 
     def _handle_turn(self, session, payload):
+        from .catalog import NO_SIGNED_IN_USER
+        from .chat import is_agent_sign_out_request, is_sign_out_request
+        agent_signout_chat = self.path == '/api/chat' and is_agent_sign_out_request(payload.get('message'))
+        agent_signout = (self.path == "/api/session" and payload.get("mode") == "signout") or agent_signout_chat
+        grants_signout = self.path == "/api/chat" and not agent_signout_chat and is_sign_out_request(payload.get("message"))
+        if ((agent_signout and not session.logged_in()) or
+                (grants_signout and (not session.logged_in() or not session.runner.has_saved_auth()))):
+            return NO_SIGNED_IN_USER
         if self.path != "/api/session" or payload.get("mode") not in {"default", "personal", "signout"}:
             session.require_selected_account()
-        if self.path != "/api/session":
+        if session.application_status == 'signed_out':
+            message = payload.get('message', '')
+            intent = ' '.join(message.lower().strip().rstrip('?.!').split()) if isinstance(message, str) else ''
+            entry_suites = [suite for suite in session.chat.catalog.list_suites() if suite.get('area') in {'Sign-in', 'Forgot Password'}]
+            auth_entry = (self.path == '/api/chat' and (intent == '/auth' or any(
+                intent in {'/run ' + suite['id'], suite['title'].lower(), *(alias.lower() for alias in suite['aliases'])}
+                for suite in entry_suites)))
+            account_action = self.path == '/api/session' and payload.get('mode') in {'default', 'personal', 'signout'}
+            recovery_action = self.path == '/api/recovery'
+            if not (auth_entry or account_action or recovery_action or agent_signout_chat):
+                return 'Sign in to Grants using Check sign-in in the Sign-in module before performing this action.'
+        if self.path != "/api/session" and session.application_status != 'signed_out':
             session.application_status = ""
         if self.path == "/api/recovery":
             from .recovery import handle_recovery
@@ -686,6 +755,8 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError("The configured account has no GRANTS_EMAIL and GRANTS_PASSWORD. "
                                  "Set them in local runner settings or select your account.")
             session.use_default()
+            from .progress import begin
+            begin(session, getattr(self, "headers", {}).get("X-Grants-Progress"))
             return session.complete_sign_in()
         if payload.get("mode") == "client":
             client = payload.get("client")
@@ -717,6 +788,8 @@ class Handler(BaseHTTPRequestHandler):
                         raise ValueError("Enter your Grants QA URL, such as https://qa.example.test.") from None
                     raise
             session.use_personal(email.strip(), password, grants_url.strip() or None)
+            from .progress import begin
+            begin(session, getattr(self, "headers", {}).get("X-Grants-Progress"))
             return session.complete_sign_in()
         raise ValueError("Choose the configured QA account or your own account.")
 
@@ -840,6 +913,10 @@ class Handler(BaseHTTPRequestHandler):
             raise ValueError("Start the client action again for the selected Grants account.")
         elif answer.lower() in {"cancel", "cancel deletion", "cancel edit", "cancel rename"}:
             session.client_action = None
+            if action.get('report_return'):
+                from .report_flow import ReportFlow
+                return ReportFlow(self, session).resume_after_project(action['report_return']) | {
+                    'project_canceled': True, 'client_action_resolved': True}
             canceled = {"project": "Project creation canceled.", "project-edit": "Project edit canceled.",
                         "project-delete": "Project deletion canceled."}.get(
                 action["kind"], "Client action canceled.")
@@ -936,7 +1013,15 @@ class Handler(BaseHTTPRequestHandler):
                 reason = "This name can be edited in Grants."
             elif kind == "edit" and not client["can_rename"]:
                 reason = "Grants does not show an Edit button."
+            empty_project_client = (not reason and kind in {"reports", "project-edit", "project-delete"}
+                                    and client.get("project_count") == 0)
+            if empty_project_client:
+                reason = "This client has 0 projects."
             option = {"name": name, "reason": reason}
+            if empty_project_client:
+                option['no_projects'] = True
+            if kind == 'reports' and empty_project_client:
+                option['can_create_project'] = True
             if kind == "delete":
                 count = client.get("project_count")
                 count_label = f"{count} {'project' if count == 1 else 'projects'}" if count is not None else ""
@@ -1074,6 +1159,12 @@ class Handler(BaseHTTPRequestHandler):
         saved = result["outcome"] == "passed"
         if saved:
             session.client_action = None
+            if action.get('report_return'):
+                from .report_flow import ReportFlow
+                response = ReportFlow(self, session).resume_after_project(
+                    action['report_return'], result.get('project_name') or fields['name'])
+                response['reply'] = reply + '\n\n' + response['reply']
+                return response | {'project_created': True, 'client_action_resolved': True}
         elif action["phase"] == "project-details":
             if result["stage"] == "duplicate":
                 action.pop("generated_fields", None)
@@ -1175,7 +1266,7 @@ class Handler(BaseHTTPRequestHandler):
             size = 0
         if not 0 < size <= 1_048_576:
             return self._json(400, {"error": "Send a model request of up to 1 MiB."})
-        upstream = http.client.HTTPConnection("127.0.0.1", 8080, timeout=120)
+        upstream = http.client.HTTPConnection("127.0.0.1", LOCAL_GEMMA_PORT, timeout=120)
         try:
             upstream.request("POST", MODEL_API_PATH, self.rfile.read(size),
                              {"Content-Type": "application/json"})
@@ -1194,9 +1285,11 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
 
-def serve(port):
-    with make_server(port) as server:
+def serve(port, env=None):
+    with make_server(port, env=env) as server:
         print(f"Grants QA is ready at http://127.0.0.1:{server.server_port}", flush=True)
+        print("Browser mode: visible Chrome on this device." if server.app.visible_browser
+              else "Browser mode: background browsers; no host desktop windows.", flush=True)
         try:
             server.serve_forever()
         except KeyboardInterrupt:

@@ -9,7 +9,7 @@ from qa_agent.results import read_report
 class FieldFailureTests(unittest.TestCase):
     def test_failed_field_and_save_checks_cannot_produce_a_pass(self):
         suite={'class':'tests.ReportActionsTest','method':'completeBaseline','invocations':1,'assertion':'Failed','verifies':'Saved'}
-        for marker,stage in [('QA_REPORT_FIELDS_INCOMPLETE','fields'),('QA_DATE_UNAVAILABLE','fields'),('QA_REPORT_SAVE_REJECTED','save'),('QA_REPORT_SAVE_UNAVAILABLE','save'),('QA_PROJECT_CLEARANCE_UPDATE_FAILED','save'),('QA_REPORT_ALREADY_SUBMITTED','submitted')]:
+        for marker,stage in [('QA_REPORT_FIELDS_INCOMPLETE','fields'),('QA_DATE_UNAVAILABLE','fields'),('QA_PROJECT_REPORT_RANGE_UNAVAILABLE','fields'),('QA_BASELINE_PERIOD_RANGE_UNAVAILABLE','fields'),('QA_REPORT_SAVE_REJECTED','save'),('QA_REPORT_SAVE_UNAVAILABLE','save'),('QA_PROJECT_CLEARANCE_UPDATE_FAILED','save'),('QA_REPORT_ALREADY_SUBMITTED','submitted')]:
             with self.subTest(marker=marker),tempfile.TemporaryDirectory() as folder:
                 path=Path(folder)/'results.xml'
                 path.write_text('<testng-results><class name="tests.ReportActionsTest"><test-method name="completeBaseline" status="FAIL"><exception class="java.lang.IllegalStateException"><message>'+marker+'</message></exception></test-method></class></testng-results>')

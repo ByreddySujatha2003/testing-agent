@@ -24,13 +24,36 @@ public class BaseTest {
     public static BrowserType.LaunchOptions browserOptions() {
         boolean watchCancel = Boolean.getBoolean("qa.client.cancel.visible");
         boolean watchWorkflow = Boolean.getBoolean("qa.workflow.visible");
-        boolean visible = watchCancel || watchWorkflow;
+        boolean visible = !Boolean.getBoolean("qa.browser.headless") && (watchCancel || watchWorkflow || Boolean.getBoolean("qa.browser.visible"));
         BrowserType.LaunchOptions options = new BrowserType.LaunchOptions()
-                .setHeadless(!visible).setSlowMo(visible ? 350 : 0);
-        if (watchWorkflow) {
+                .setHeadless(!visible).setSlowMo(0);
+        if (visible) {
             options.setChannel("chrome");
         }
         return options;
+    }
+
+    /** Attach an action to the owning worker without launching or closing Chrome. */
+    public final void useSession(BaseTest owner, BrowserContext actionContext, Page actionPage, String name) {
+        playwright = owner.playwright;
+        browser = owner.browser;
+        context = actionContext;
+        page = actionPage;
+        report = ExtentManager.getInstance().createTest(name);
+    }
+
+    public final void finishSessionAction(String name, Throwable error) {
+        if (error == null) {
+            recordStep("The automated check passed.");
+            String proof = System.getProperty("qa.standard.proof", "");
+            if (proof.equals("client-list")) captureDemoScreenshot("client-list.jpg", List.of(page.locator("div.group.relative")));
+            if (proof.equals("login-form")) captureDemoScreenshot("login-form.jpg", List.of(page.locator("input, textarea")));
+            report.pass("Test passed");
+        } else {
+            report.fail(error.getClass().getSimpleName());
+            if (!page.isClosed()) captureDemoScreenshot("action-stopped.jpg", List.of(page.locator("input, textarea")));
+        }
+        ExtentManager.getInstance().flush();
     }
 
     @BeforeMethod

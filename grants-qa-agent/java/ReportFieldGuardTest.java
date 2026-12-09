@@ -121,8 +121,103 @@ public class ReportFieldGuardTest {
         reports.BRnetwork();reports.saveButton();
         reports.verifySavedReport(page::reload);
         Assert.assertEquals(page.locator("input").count(),33);
-        for(Locator input:page.locator("input").all())Assert.assertEquals(input.inputValue(),"10");
+        for(int row=0;row<11;row++) {
+            Assert.assertEquals(page.locator("#baseline-network-"+row+"-period-0").inputValue(),"10");
+            Assert.assertEquals(page.locator("#baseline-network-"+row+"-period-1").inputValue(),"20");
+            Assert.assertEquals(page.locator("#baseline-network-"+row+"-period-2").inputValue(),"100");
+        }
         for(Locator select:page.locator("select").all())Assert.assertEquals(select.inputValue(),"Route Miles");
+    }
+    @Test public void allBaselineTabsRepairRepeatedValuesAndEndAtOneHundred() {
+        StringBuilder html=new StringBuilder();
+        for(String prefix:List.of("milestone-0-period-", "network-2-period-", "workforce-3-period-", "indicator-10-25-")) {
+            // Reversed DOM order and sparse period IDs must still use chronological column order.
+            for(int period:List.of(9,7))html.append("<input id='baseline-"+prefix+period+"' value='100'>");
+        }
+        html.append("<input id=baseline-milestone-8-period-0 readonly value=75>");
+        html.append("<input id=baseline-milestone-9-period-0 disabled value=80>");
+        page.setContent(html.toString());
+        ReportFieldGuard guard=new ReportFieldGuard(page);guard.fill("Milestones",false);
+        for(String prefix:List.of("milestone-0-period-", "network-2-period-", "workforce-3-period-", "indicator-10-25-")) {
+            Assert.assertEquals(page.locator("#baseline-"+prefix+"7").inputValue(),"10");
+            Assert.assertEquals(page.locator("#baseline-"+prefix+"9").inputValue(),"100");
+        }
+        Assert.assertEquals(page.locator("input[readonly]").inputValue(),"75");
+        Assert.assertEquals(page.locator("input[disabled]").inputValue(),"80");
+        // A valid partial draft keeps its ascending saved values when retried.
+        page.locator("#baseline-network-2-period-7").fill("35");
+        guard.fill("Network",false);
+        Assert.assertEquals(page.locator("#baseline-network-2-period-7").inputValue(),"35");
+    }
+    @Test public void longBaselineRowsDoNotExhaustTheOriginalSampleArray() {
+        StringBuilder html=new StringBuilder();
+        for(int period=0;period<16;period++)html.append("<input id=baseline-milestone-0-period-"+period+" value=0>");
+        page.setContent(html.toString());
+        new ReportFieldGuard(page).fill("Milestones",false);
+        int previous=-1;
+        for(int period=0;period<16;period++) {
+            int value=Integer.parseInt(page.locator("#baseline-milestone-0-period-"+period).inputValue());
+            Assert.assertTrue(value>previous);previous=value;
+        }
+        Assert.assertEquals(previous,100);
+    }
+
+    private void projectReportingFixture(boolean futureYear) {
+        page.setContent("""
+          <form><input id="projectName"><div><label>Period of Performance Start Date</label>
+            <button type="button" id="start" aria-haspopup="dialog" aria-controls="calendar" onclick="openCalendar(this)">Select date</button></div>
+            <div><label>Period of Performance End Date</label>
+            <button type="button" id="end" aria-haspopup="dialog" aria-controls="calendar" onclick="openCalendar(this)">Select date</button></div>
+            <div><label>Award Received Date</label>
+            <button type="button" id="award" aria-haspopup="dialog" aria-controls="calendar" onclick="openCalendar(this)">Select date</button></div></form>
+          <div role="dialog" id="calendar" hidden>
+            <select aria-label="Choose the Year" id="year" onchange="renderDays()"><option>2027</option>FUTURE</select>
+            <select aria-label="Choose the Month" id="month" onchange="renderDays()"></select><div id="days"></div></div>
+          <script>
+          let trigger;
+          for(let m=0;m<12;m++)month.add(new Option(String(m+1),String(m)));
+          function openCalendar(button){trigger=button;calendar.hidden=false;renderDays();}
+          function renderDays(){days.innerHTML='';
+            for(const iso of ['2027-04-10','2027-10-01','2028-04-01','2029-04-01']) {
+              const [y,m,d]=iso.split('-').map(Number);
+              if(y!==Number(year.value)||m!==Number(month.value)+1)continue;
+              const button=document.createElement('button');button.dataset.day=iso;button.textContent=String(d);
+              button.onclick=()=>{trigger.textContent=`${String(m).padStart(2,'0')}/${String(d).padStart(2,'0')}/${y}`;calendar.hidden=true;};
+              days.append(button);
+            }
+          }
+          </script>
+          """.replace("FUTURE",futureYear?"<option>2028</option>":""));
+    }
+    private void selectReportingDates() throws Exception {
+        selectReportingDates(java.time.LocalDate.of(2027,10,1));
+    }
+    private void selectReportingDates(java.time.LocalDate desiredEnd) throws Exception {
+        ProjectTest project=new ProjectTest();
+        var field=base.BaseTest.class.getDeclaredField("page");field.setAccessible(true);field.set(project,page);
+        var method=ProjectTest.class.getDeclaredMethod("selectGeneratedProjectDates",
+                java.time.LocalDate.class,java.time.LocalDate.class,java.time.LocalDate.class);
+        method.setAccessible(true);
+        method.invoke(project,java.time.LocalDate.of(2027,3,30),desiredEnd,java.time.LocalDate.of(2027,3,30));
+    }
+    @Test public void generatedDatesKeepTwoReportPeriodsAfterTheStartMovesToAnEnabledDay() throws Exception {
+        projectReportingFixture(true);selectReportingDates();
+        Assert.assertEquals(page.locator("#start").innerText(),"04/10/2027");
+        Assert.assertEquals(page.locator("#end").innerText(),"04/01/2028");
+        Assert.assertEquals(page.locator("#award").innerText(),"04/10/2027");
+    }
+    @Test public void generatedDatesCannotExpandToAFourthReportingPeriod() throws Exception {
+        projectReportingFixture(true);
+        page.locator("#year").evaluate("e=>e.add(new Option('2029','2029'))");
+        selectReportingDates(java.time.LocalDate.of(2029,4,1));
+        Assert.assertEquals(page.locator("#start").innerText(),"04/10/2027");
+        Assert.assertEquals(page.locator("#end").innerText(),"04/01/2028");
+    }
+    @Test public void generatedDatesStopWhenTwoReportingPeriodsCannotFitInTheCalendar() {
+        projectReportingFixture(false);
+        var error=Assert.expectThrows(java.lang.reflect.InvocationTargetException.class,this::selectReportingDates);
+        Assert.assertEquals(error.getCause().getMessage(),"QA_PROJECT_REPORT_RANGE_UNAVAILABLE");
+        Assert.assertEquals(page.locator("#end").innerText(),"Select date");
     }
     @Test public void dateSelectionUsesTheCalendarOwnedByItsField() {
         page.setContent("""
@@ -174,6 +269,8 @@ public class ReportFieldGuardTest {
     private void openClearanceFixture() {
         String html="""
           <form id="editor" onsubmit="event.preventDefault()"><input id="projectName" value="Project">
+            <div><label>Period of Performance Start Date</label><button type="button" id="project-start">12/01/2026</button></div>
+            <div><label>Period of Performance End Date</label><button type="button" id="project-end">12/20/2026</button></div>
             <div><label>Environmental Clearance Date</label>
               <button type="button" aria-haspopup="dialog" aria-controls="clearance-calendar" onclick="document.querySelector('#clearance-calendar').hidden=false">Select date</button>
             </div><button type="button" id="update">Update</button>
@@ -208,11 +305,20 @@ public class ReportFieldGuardTest {
     }
     @Test public void clearanceSelectionClicksUpdateAndPersistsAfterReload() {
         openClearanceFixture();
-        var selected=new pages.ProjectPage(page).updateEnvironmentalClearanceDate(java.time.LocalDate.of(2026,12,8));
+        var selected=new pages.ProjectPage(page).updateEnvironmentalClearanceDate();
         Assert.assertEquals(new com.google.gson.Gson().fromJson(saved,com.google.gson.JsonObject.class).get("date").getAsString(),"12/09/2026");
         page.reload();
         new ManageReportsPage(page).assertEnvironmentalClearanceDate(selected);
         Assert.assertFalse(page.locator("#projectName").isVisible());
+    }
+    @Test public void clearanceCannotUseProjectBoundaryDatesOrSaveWithoutAnInteriorDay() {
+        openClearanceFixture();
+        page.locator("#project-start").evaluate("e=>e.textContent='12/09/2026'");
+        page.locator("#project-end").evaluate("e=>e.textContent='12/10/2026'");
+        var error=Assert.expectThrows(IllegalStateException.class,()->new pages.ProjectPage(page).updateEnvironmentalClearanceDate());
+        Assert.assertEquals(error.getMessage(),"QA_DATE_UNAVAILABLE");
+        Assert.assertEquals(saved,"{}");
+        Assert.assertTrue(page.locator("#projectName").isVisible());
     }
     @Test public void rejectedClearanceUpdateCannotContinueToBaselineSubmission() {
         reject=true;openClearanceFixture();
@@ -344,6 +450,82 @@ public class ReportFieldGuardTest {
         var guard=new ReportFieldGuard(page);var expected=guard.snapshot();
         page.locator("input[placeholder=Optional]").last().fill("changed");
         Assert.expectThrows(AssertionError.class,()->guard.verify(expected));
+    }
+    @Test public void individualAnnualFillsSubmitsAndDownloadsThenRetriesOnlyDownload() throws Exception {
+        String html="""
+          <h1>Baseline Report</h1><button>View Baseline Report</button>
+          <div class="rounded-2xl"><span>Annual Report</span><button>2027</button>
+            <table><tbody><tr><td>Final Annual Report</td><td id="status">Draft</td><td>
+            <button onclick="editor.hidden=false;show('Annual Report')">Create</button>
+            <button onclick="confirmation.hidden=false">Complete</button>
+            <button onclick="location.href='/annual-download'">Download</button></td></tr></tbody></table></div>
+          <button id="confirmation" hidden onclick="submitReport()">Complete Report</button>
+          <div id="editor" hidden><div id="tabs"></div><div id="fields"></div>
+            <button id="save" onclick="saveSection()">Save</button>
+            <button aria-label="Close report" onclick="editor.hidden=true">Close report</button></div>
+          <script>
+          const state=STATE;state.fields??={};state.submissions??=0;
+          // window.status is a browser property, so use an explicit element reference.
+          document.getElementById('status').textContent=state.submitted?'Submitted':'Draft';
+          for(const section of ['Addendum A','Addendum B','Addendum C','Certification','Annual Report']){
+            const button=document.createElement('button');button.textContent=section;
+            button.innerHTML+='<svg><title>Section complete</title></svg>';
+            button.onclick=()=>show(section);tabs.append(button);
+          }
+          function show(section){
+            if(section.startsWith('Addendum'))fields.innerHTML=`<input id="${section.replace(' ','-')}" aria-label="Location ID, row 1">`;
+            else if(section==='Certification')fields.innerHTML=`<input id="certification-name-title"><input id="certification-telephone">
+              <input id="certification-email" type="email"><input id="certification-signature">
+              <button aria-haspopup="dialog" id="cert-date">TODAY</button>`;
+            else fields.innerHTML='<div class="rounded-lg"><textarea id="annual-answer" placeholder="Enter your answer here (600 words or less)..."></textarea></div>';
+            fields.querySelectorAll('input,textarea').forEach(e=>e.value=state.fields[e.id]??'');
+          }
+          async function saveSection(){
+            fields.querySelectorAll('input,textarea').forEach(e=>state.fields[e.id]=e.value);
+            await fetch('/api/report',{method:'POST',body:JSON.stringify(state)});
+          }
+          async function submitReport(){state.submitted=true;state.submissions++;
+            await fetch('/api/report',{method:'POST',body:JSON.stringify(state)});
+            document.getElementById('status').textContent='Submitted';confirmation.hidden=true;}
+          </script>
+          """;
+        saved="{}";
+        page.route("http://127.0.0.1/annual",route->route.fulfill(new Route.FulfillOptions().setContentType("text/html")
+                .setBody(html.replace("STATE",saved).replace("TODAY",java.time.LocalDate.now().format(java.time.format.DateTimeFormatter.ofPattern("MM/dd/uuuu"))))));
+        int[] downloads={0};
+        page.route("http://127.0.0.1/annual-download",route->{downloads[0]++;
+            route.fulfill(new Route.FulfillOptions().setHeaders(Map.of("Content-Disposition","attachment; filename=annual.pdf"))
+                .setContentType("application/pdf").setBody("%PDF-1.4 synthetic annual report"));});
+        var directory=java.nio.file.Files.createTempDirectory("annual-completion-");
+        Map<String,String> properties=Map.of("qa.report.session","true","qa.report.CLIENT","Fixture client",
+                "qa.report.PROJECT","Fixture project","qa.report.PERIOD","Final Annual Report","qa.report.YEAR","2027",
+                "qa.report.ALLOW_SUBMITTED","false","qa.download.dir",directory.toString(),"qa.proof.dir",directory.toString());
+        Map<String,String> previous=new HashMap<>();
+        try {
+            properties.forEach((key,value)->{previous.put(key,System.getProperty(key));System.setProperty(key,value);});
+            ReportActionsTest action=new ReportActionsTest();
+            var target=base.BaseTest.class.getDeclaredField("page");target.setAccessible(true);target.set(action,page);
+            for(var entry:Map.of("reportScope","Fixture client\nFixture project","reportUrl","http://127.0.0.1/annual").entrySet()) {
+                var field=ReportActionsTest.class.getDeclaredField(entry.getKey());field.setAccessible(true);field.set(action,entry.getValue());
+            }
+            action.completeAnnual();
+            var result=new com.google.gson.Gson().fromJson(saved,com.google.gson.JsonObject.class);
+            Assert.assertTrue(result.get("submitted").getAsBoolean());
+            Assert.assertEquals(result.get("submissions").getAsInt(),1);
+            Assert.assertEquals(result.getAsJsonObject("fields").size(),8);
+            Assert.assertEquals(downloads[0],1);
+            Assert.assertTrue(java.nio.file.Files.size(directory.resolve("annual-report-for-final-annual-report.pdf"))>0);
+            var duplicate=Assert.expectThrows(IllegalStateException.class,action::completeAnnual);
+            Assert.assertEquals(duplicate.getMessage(),"QA_REPORT_ALREADY_SUBMITTED");
+            System.setProperty("qa.report.ALLOW_SUBMITTED","true");
+            action.completeAnnual();
+            result=new com.google.gson.Gson().fromJson(saved,com.google.gson.JsonObject.class);
+            Assert.assertEquals(result.get("submissions").getAsInt(),1);
+            Assert.assertEquals(downloads[0],2);
+        } finally {
+            previous.forEach((key,value)->{if(value==null)System.clearProperty(key);else System.setProperty(key,value);});
+            try(var paths=java.nio.file.Files.walk(directory)){for(var path:paths.sorted(Comparator.reverseOrder()).toList())java.nio.file.Files.deleteIfExists(path);}
+        }
     }
     @AfterMethod(alwaysRun=true) public void stop(){if(browser!=null)browser.close();if(playwright!=null)playwright.close();}
 }

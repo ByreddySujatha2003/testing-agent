@@ -159,7 +159,7 @@ public class AgentRecoveryTest extends UnauthenticatedBaseTest {
         } else if (otp().isVisible()) {
             // Let the application update its resend countdown after the response.
             page.waitForTimeout(200);
-            String email = URLEncoder.encode(System.getenv("QA_RECOVERY_EMAIL"), StandardCharsets.UTF_8);
+            String email = URLEncoder.encode(QaEnvironment.actionValue("QA_RECOVERY_EMAIL", null), StandardCharsets.UTF_8);
             page.navigate(QaEnvironment.url("/forgot-password/verify-otp/?email=" + email));
             otp().waitFor(new Locator.WaitForOptions().setTimeout(20000));
             otpSent = requestSucceeded;
@@ -202,7 +202,7 @@ public class AgentRecoveryTest extends UnauthenticatedBaseTest {
                     page.waitForCondition(this::passwordPage, new Page.WaitForConditionOptions().setTimeout(10000));
                 } catch (TimeoutError ignored) {}
                 if (!passwordPage() && resetToken != null) {
-                    String email = URLEncoder.encode(System.getenv("QA_RECOVERY_EMAIL"), StandardCharsets.UTF_8);
+                    String email = URLEncoder.encode(QaEnvironment.actionValue("QA_RECOVERY_EMAIL", null), StandardCharsets.UTF_8);
                     String token = URLEncoder.encode(resetToken, StandardCharsets.UTF_8);
                     operation = "open-reset";
                     page.navigate(QaEnvironment.url("/forgot-password/reset/?email=" + email + "&token=" + token));
@@ -279,7 +279,7 @@ public class AgentRecoveryTest extends UnauthenticatedBaseTest {
             });
             QaEnvironment.openForgotPassword(page);
             ForgotPage forgot = new ForgotPage(page);
-            forgot.enterEmail(System.getenv("QA_RECOVERY_EMAIL"));
+            forgot.enterEmail(QaEnvironment.actionValue("QA_RECOVERY_EMAIL", null));
             request(forgot, false);
             LinkedBlockingQueue<JsonObject> commands = new LinkedBlockingQueue<>();
             Thread input = new Thread(() -> {
@@ -291,7 +291,7 @@ public class AgentRecoveryTest extends UnauthenticatedBaseTest {
                 commands.add(new Gson().fromJson("{\"action\":\"cancel\"}", JsonObject.class));
             });
             input.setDaemon(true);
-            input.start();
+            if (!Boolean.getBoolean("qa.agent.session")) input.start();
             while (!page.isClosed()) {
                 // Pump Playwright events while the agent waits for private user input.
                 page.waitForTimeout(200);
@@ -300,7 +300,7 @@ public class AgentRecoveryTest extends UnauthenticatedBaseTest {
                 } else if (phase.equals("otp") && !canRequest && System.currentTimeMillis() >= requestReadyAt && enabled(resendButton())) {
                     event("otp", "", true);
                 }
-                JsonObject command = commands.poll();
+                JsonObject command = Boolean.getBoolean("qa.agent.session") ? base.AgentInput.poll() : commands.poll();
                 if (command == null) continue;
                 String action = command.get("action").getAsString();
                 if (action.equals("cancel")) return;

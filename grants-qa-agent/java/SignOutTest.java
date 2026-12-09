@@ -11,9 +11,11 @@ import pages.LoginPage;
 public class SignOutTest extends BaseTest {
     @Test
     public void logOut() {
-        new LoginPage(page).login(
-                QaEnvironment.credential("GRANTS_EMAIL"),
-                QaEnvironment.credential("GRANTS_PASSWORD"));
+        if (Boolean.getBoolean("qa.agent.session")) {
+            new DashboardPage(page).openDashboard();
+        } else {
+            new LoginPage(page).login(QaEnvironment.credential("GRANTS_EMAIL"), QaEnvironment.credential("GRANTS_PASSWORD"));
+        }
         QaEnvironment.assertDashboard(page);
         new DashboardPage(page).logOut();
         assertSignedOut();

@@ -239,7 +239,9 @@
         String draftName = "QA Unsaved Client " + System.getProperty("qa.run.id");
         ClientsPage clients = new ClientsPage(page);
         openNamedClientList(clients);
+        assertThat(clients.clientCard(draftName)).hasCount(0);
         clients.createClientButton();
+        java.util.Map<String, String> original = readClientDetails(clients);
         clients.clientNameField(draftName);
         clients.recipientOrganizationField("QA Draft Organization");
         clients.recipientAddressField("100 Main Street");
@@ -247,7 +249,9 @@
         clients.stateField("IL");
         clients.zipcodeField("62701");
         clients.clientdescriptionField("Unsaved QA draft");
-        assertThat(clients.clientNameInput()).hasValue(draftName);
+        org.testng.Assert.assertEquals(readClientDetails(clients), java.util.Map.of(
+                "name", draftName, "organization", "QA Draft Organization", "address", "100 Main Street",
+                "city", "Springfield", "state", "IL", "zip", "62701", "description", "Unsaved QA draft"));
         if (Boolean.getBoolean("qa.client.cancel.visible")) {
             page.waitForTimeout(1400);
         }
@@ -258,9 +262,9 @@
         assertThat(clients.clientCard(draftName)).hasCount(0);
         captureClientPage(draftName, "client-canceled.jpg");
         clients.createClientButton();
-        assertThat(clients.clientNameInput()).hasValue("");
+        org.testng.Assert.assertEquals(readClientDetails(clients), original);
         clients.cancelButton();
-        recordStep("Verified the draft was absent and a new form opened with an empty name.");
+        recordStep("Verified no client was created and every field reset to its original value in a new form.");
         if (Boolean.getBoolean("qa.client.cancel.visible")) {
             page.waitForTimeout(800);
         }

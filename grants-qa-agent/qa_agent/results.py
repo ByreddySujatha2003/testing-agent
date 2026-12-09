@@ -77,7 +77,11 @@ def read_report(path, suite, exit_code):
     if failures:
         exceptions = [method.find("exception") for method in failures]
         execution_errors = {
+            "QA_AGENT_BROWSER_CLOSED": ("authentication", "Your Chrome window closed. Sign in again to open a new browser session."),
+            "QA_AGENT_SIGN_IN_REQUIRED": ("authentication", "Your Grants session is signed out. Sign in again before performing an action."),
             "QA_DATE_UNAVAILABLE": ("fields", "No enabled calendar date is available within the field's allowed range."),
+            "QA_PROJECT_REPORT_RANGE_UNAVAILABLE": ("fields", "The enabled project dates cannot fit a range of two or three April/October reporting periods. The project was not saved."),
+            "QA_BASELINE_PERIOD_RANGE_UNAVAILABLE": ("fields", "The baseline columns do not support an ascending sequence ending at 100. The report was not submitted."),
             "QA_LOGIN_REJECTED": ("credentials", "Invalid Grants email or password. Check your credentials and try again."),
             "QA_LOGIN_FORM_REQUIRED": ("authentication", "The sign-in check did not open an empty login form. It must start at /login/ without an authenticated session."),
             "QA_FORGOT_PASSWORD_FORM_REQUIRED": ("authentication", "Forgot Password did not open from the login page. No authenticated dashboard should be used for this check."),
@@ -89,7 +93,8 @@ def read_report(path, suite, exit_code):
             "QA_REPORT_SAVE_REJECTED": ("save", "Grants did not accept the report section save. The report was not submitted."),
             "QA_REPORT_SAVE_UNAVAILABLE": ("save", "Grants did not show Save for this report section. The report was not submitted."),
             "QA_REPORT_BASELINE_REQUIRED": ("prerequisite", "Complete the selected project's baseline before filling its other reports."),
-            "QA_REPORT_ATTACHMENT_EXISTS": ("prerequisite", "This project already has an attachment. Choose another project so the test only removes its own file."),
+            "QA_REPORT_ATTACHMENT_NO_RESPONSE": ("upload", "Grants did not confirm the SF424C upload. Retry on this same project."),
+            "QA_REPORT_ATTACHMENT_NOT_PERSISTED": ("upload", "The SF424C file was not visible after reloading the project. Retry on this same project."),
             "QA_PROJECT_CLIENT_REQUIRED": ("client", "Create a client in Grants before running this project check."),
             "QA_PROJECT_ALREADY_EXISTS": ("duplicate", "That project name already exists for the selected client. Enter a different name."),
             "QA_PROJECT_STATUS_UNAVAILABLE": ("fixture", "That award status is no longer available. Reopen the project action to refresh the choices."),
@@ -114,6 +119,9 @@ def read_report(path, suite, exit_code):
         }
         for node in exceptions:
             message = node.findtext("message", "").strip() if node is not None else ""
+            if message.startswith("QA_REPORT_ATTACHMENT_REJECTED: "):
+                return result | {"outcome": "failed", "stage": "upload",
+                                 "detail": "SF424C upload failed: " + message.partition(": ")[2]}
             if message in execution_errors:
                 stage, detail = execution_errors[message]
                 return result | {"stage": stage, "detail": detail}

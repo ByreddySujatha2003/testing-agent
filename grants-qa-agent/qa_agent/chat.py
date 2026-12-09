@@ -7,6 +7,21 @@ from .catalog import (CLIENT_CREATE_ID, CLIENT_EDIT_ID, KEPT_CLIENT_NAME_PATTERN
 from .model_client import ProviderError
 
 _ACTIONS = {"list", "run", "last_result", "rerun_failed", "clarify", "uncovered"}
+
+
+def is_sign_out_request(text):
+    if not isinstance(text, str):
+        return False
+    intent = " ".join(text.lower().strip().rstrip("?.!").split())
+    return intent == "/run " + SIGN_OUT_ID or bool(re.fullmatch(
+        r"(?:(?:please|can you|could you|test) )?(?:sign[ -]?(?:me )?out|log[ -]?(?:me )?out)"
+        r"(?: (?:of|from) (?:the )?(?:agent|grants(?: application)?))?(?: please)?", intent))
+
+
+def is_agent_sign_out_request(text):
+    return is_sign_out_request(text) and bool(re.search(r"(?:of|from) (?:the )?agent(?: please)?[?.!]*$", text.strip(), re.IGNORECASE))
+
+
 _SECRET_FIELDS = ("GRANTS_URL", "GRANTS_EMAIL", "GRANTS_PASSWORD", "GRANTS_TEST_CLIENT",
                   "OPENAI_API_KEY", "GEMMA_CHAT_URL")
 _GREETING = re.compile(r"(?:hi|hello|hey|hiya|thanks|thank you|good (?:morning|afternoon|evening))(?: there| team)?[!?.\s]*", re.IGNORECASE)
@@ -123,7 +138,9 @@ class Chat:
             return self._run([(PROFILE_OPEN_ID, None)])
         if _PROFILE_UPDATE_TEST.fullmatch(intent):
             return self._run([(PROFILE_UPDATE_ID, None)])
-        if intent in {"test sign out", "test sign-out", "test logout"}:
+        if is_agent_sign_out_request(text):
+            return 'Use Sign out of agent in the top-right corner to sign out of the agent.'
+        if is_sign_out_request(text):
             return self._run([(SIGN_OUT_ID, None)])
         if (re.search(r"\b(?:theme|dark mode|light mode)\b", intent)
                 and re.search(r"\b(?:switch(?:ing)?|chang(?:e|ing)|toggl(?:e|ing))\b", intent)

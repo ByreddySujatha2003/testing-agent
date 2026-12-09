@@ -11,6 +11,17 @@ import java.util.regex.Pattern;
 public final class QaEnvironment {
     private QaEnvironment() {}
 
+    private static final java.util.Map<String, String> credentials = new java.util.HashMap<>();
+
+    public static void useCredentials(com.google.gson.JsonObject values) {
+        if (values != null) for (String key : java.util.List.of("GRANTS_EMAIL", "GRANTS_PASSWORD"))
+            if (values.has(key)) credentials.put(key, values.get(key).getAsString());
+    }
+
+    public static String actionValue(String key, String fallback) {
+        return System.getProperty("qa.action." + key, System.getenv().getOrDefault(key, fallback));
+    }
+
     public static String reportValue(String key, String fallback) {
         return System.getProperty("qa.report." + key, System.getenv().getOrDefault("QA_REPORT_" + key, fallback));
     }
@@ -24,7 +35,7 @@ public final class QaEnvironment {
     }
 
     public static String credential(String name) {
-        String value = System.getenv(name);
+        String value = credentials.getOrDefault(name, System.getenv(name));
         if (value == null || value.isBlank()) {
             throw new IllegalStateException("QA credentials are missing for login.");
         }

@@ -41,20 +41,43 @@ public class ReportSessionTest extends ReportActionsTest {
         send(Map.of("type", "ready"));
         BufferedReader input = new BufferedReader(new InputStreamReader(System.in, java.nio.charset.StandardCharsets.UTF_8));
         String line;
-        while ((line = input.readLine()) != null) {
+        while ((line = Boolean.getBoolean("qa.agent.session") ? base.AgentInput.nextLine() : input.readLine()) != null) {
             JsonObject command = JsonParser.parseString(line).getAsJsonObject();
             String method = command.get("method").getAsString();
             if (method.equals("close")) return;
             String id = command.get("id").getAsString();
             System.getProperties().stringPropertyNames().stream().filter(k -> k.startsWith("qa.report."))
                     .filter(k -> !k.equals("qa.report.session")).toList().forEach(System::clearProperty);
+            prepareCommand(command);
             for (var entry : command.getAsJsonObject("properties").entrySet())
                 System.setProperty(entry.getKey(), entry.getValue().getAsString());
             for (var entry : command.getAsJsonObject("fields").entrySet())
                 System.setProperty("qa.report." + entry.getKey(), entry.getValue().getAsString());
             resetReportAction();
             try {
-                recordStep("Continuing in the same Grants reporting browser.");
+                recordStep("Continuing in the same Grants browser.");
+                dispatchCommand(command);
+                recordStep(commandPassed() ? "The automated action passed." : "The automated action stopped.");
+                send(Map.of("type", "result", "id", id, "invocations", commandResults()));
+            } catch (Throwable error) {
+                captureDemoScreenshot("report-stopped.jpg", java.util.List.of(page.locator("input, textarea")));
+                String message = error.getMessage() == null ? "The report check stopped." : error.getMessage();
+                for (String key : java.util.List.of("GRANTS_EMAIL", "GRANTS_PASSWORD"))
+                    message = message.replace(QaEnvironment.credential(key), "[redacted]");
+                send(Map.of("type", "result", "id", id, "error", Map.of(
+                        "class", error.getClass().getName(), "message", message)));
+            }
+        }
+    }
+
+    protected boolean commandPassed() { return true; }
+
+    protected Object commandResults() { return java.util.List.of(Map.of("status", "PASS")); }
+
+    protected void prepareCommand(JsonObject command) {}
+
+    protected void dispatchCommand(JsonObject command) throws Exception {
+        String method = command.get("method").getAsString();
                 switch (method) {
                     case "listSelectableClients" -> listClients();
                     case "listProjectsForSelectedClient" -> listProjects();
@@ -67,17 +90,6 @@ public class ReportSessionTest extends ReportActionsTest {
                     case "checkAttachment" -> checkAttachment();
                     default -> throw new IllegalArgumentException("Unknown report command.");
                 }
-                recordStep("The report check passed.");
-                send(Map.of("type", "result", "id", id));
-            } catch (Throwable error) {
-                captureDemoScreenshot("report-stopped.jpg", java.util.List.of(page.locator("input, textarea")));
-                String message = error.getMessage() == null ? "The report check stopped." : error.getMessage();
-                for (String key : java.util.List.of("GRANTS_EMAIL", "GRANTS_PASSWORD"))
-                    message = message.replace(QaEnvironment.credential(key), "[redacted]");
-                send(Map.of("type", "result", "id", id, "error", Map.of(
-                        "class", error.getClass().getName(), "message", message)));
-            }
-        }
     }
 
     private void listClients() throws Exception {

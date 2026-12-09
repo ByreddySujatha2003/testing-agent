@@ -11,7 +11,10 @@
   <header class="topbar">
     <div class="identity">
       <span class="brand-mark" aria-hidden="true">G</span>
-      <div><strong>Grants QA</strong><span>Live application checks</span></div>
+      <div>
+        <strong>Grants QA</strong>
+        <span id="browser-mode" aria-live="polite">Checking browser mode…</span>
+      </div>
     </div>
     <div class="header-actions">
       <div class="provider" id="provider" aria-live="polite">Connecting to local agent</div>
@@ -20,11 +23,9 @@
         <div class="auth-state">
           <strong>Testing as</strong>
           <span id="auth-status">No user login</span>
-          <span id="auth-role" hidden></span>
-          <span id="auth-app-status" hidden></span>
         </div>
         <button type="button" class="primary" id="auth-button">Sign in</button>
-        <button type="button" class="quiet-button" id="signout-button" hidden>Sign out of agent</button>
+        <button type="button" class="quiet-button" id="signout-button" disabled title="Cannot sign out because no user is logged in.">Sign out of agent</button>
       </div>
     </div>
   </header>

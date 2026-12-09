@@ -14,6 +14,46 @@ public final class ReportFieldGuard {
     private final Page page;
     public ReportFieldGuard(Page page) { this.page = page; }
     public record Field(String selector, int index, String kind, String value) {}
+    private static final java.util.regex.Pattern BASELINE_PERIOD = java.util.regex.Pattern.compile(
+            "^(baseline-(?:(?:milestone|network|workforce)-[0-9]+-period-|indicator-[0-9]+-[0-9]+-))([0-9]+)$");
+
+    private Map<String, SortedMap<Integer, Locator>> baselineRows() {
+        Map<String, SortedMap<Integer, Locator>> rows = new LinkedHashMap<>();
+        for (Locator field : page.locator("input[id^='baseline-']:visible:enabled:not([readonly])").all()) {
+            var match = BASELINE_PERIOD.matcher(field.getAttribute("id"));
+            if (match.matches()) rows.computeIfAbsent(match.group(1), key -> new TreeMap<>())
+                    .put(Integer.parseInt(match.group(2)), field);
+        }
+        return rows;
+    }
+
+    private boolean ascendingBaselineRow(Collection<Locator> row) {
+        BigDecimal previous = BigDecimal.valueOf(-1);
+        for (Locator field : row) {
+            try {
+                BigDecimal value = new BigDecimal(field.inputValue());
+                if (value.signum() < 0 || value.compareTo(previous) <= 0) return false;
+                previous = value;
+            } catch (NumberFormatException error) { return false; }
+        }
+        return previous.compareTo(BigDecimal.valueOf(100)) == 0;
+    }
+
+    private void fillBaselineRows(boolean overwrite) {
+        int[] progression = {10, 20, 30, 40, 50, 60, 70, 80, 85, 90, 95, 100};
+        for (SortedMap<Integer, Locator> columns : baselineRows().values()) {
+            if (!overwrite && ascendingBaselineRow(columns.values())) continue;
+            int count = columns.size(), index = 0;
+            if (count > 100) throw new IllegalStateException("QA_BASELINE_PERIOD_RANGE_UNAVAILABLE");
+            for (Locator field : columns.values()) {
+                int value = index == count - 1 ? 100 : count <= progression.length
+                        ? progression[index] : 100 * (index + 1) / count;
+                String entered = Integer.toString(value);
+                if (!field.inputValue().equals(entered)) { field.fill(entered); field.blur(); }
+                index++;
+            }
+        }
+    }
 
     private static String quoted(String value) {
         return "\"" + value.replace("\\", "\\\\").replace("\"", "\\\"") + "\"";
@@ -84,7 +124,6 @@ public final class ReportFieldGuard {
                 + Objects.toString(field.getAttribute("placeholder"), "") + " "
                 + Objects.toString(field.getAttribute("inputmode"), "")).toLowerCase();
         if (hint.contains("budget-")) return "0";
-        if (hint.matches(".*baseline-(milestone|workforce)-.*")) return "100";
         if (tag.equals("textarea")) return "Sample progress narrative for this reporting period.";
         if (type.equals("date")) {
             LocalDate date = LocalDate.now();
@@ -128,11 +167,13 @@ public final class ReportFieldGuard {
         Set<String> written = new HashSet<>();
         // Resolve controls again after every pass: conditional fields and React rerenders change the DOM.
         for (int pass = 0; pass < 5; pass++) {
+            fillBaselineRows(overwrite && pass == 0);
             Map<String, Integer> ordinals = new HashMap<>();
             for (Locator initial : page.locator(EDITABLE).all()) {
                 String selector = identity(initial);
                 int index = ordinals.merge(selector, 1, Integer::sum) - 1;
                 Locator field = page.locator(selector).nth(index);
+                if (BASELINE_PERIOD.matcher(Objects.toString(field.getAttribute("id"), "")).matches()) continue;
                 String type = Objects.toString(field.getAttribute("type"), "");
                 String key = selector + "/" + index;
                 if (type.equals("radio")) {
@@ -185,7 +226,8 @@ public final class ReportFieldGuard {
         throw new IllegalStateException("QA_REPORT_FIELDS_INCOMPLETE");
     }
     private boolean complete() {
-        return page.locator("button[aria-haspopup=dialog]:visible:enabled").allInnerTexts().stream()
+        return baselineRows().values().stream().allMatch(row -> ascendingBaselineRow(row.values()))
+                && page.locator("button[aria-haspopup=dialog]:visible:enabled").allInnerTexts().stream()
                 .allMatch(value -> value.strip().matches("[0-9]{2}/[0-9]{2}/[0-9]{4}"))
                 && Boolean.TRUE.equals(page.locator(EDITABLE).evaluateAll("""
             els=>els.every(e=>e.type==='checkbox' ? (!e.required || e.checked)

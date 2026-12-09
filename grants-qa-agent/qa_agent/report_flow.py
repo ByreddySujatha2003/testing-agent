@@ -70,6 +70,38 @@ class ReportFlow:
         reply['client_action'].update(projects=action['projects'], choice_label='Projects for this client')
         return reply
 
+    def no_projects(self, action, notice=''):
+        return self.prompt(action, 'report-no-projects',
+                           notice + f"No projects for this client: {action['client']}.",
+                           'Create project for this client', 'Switch client', 'Cancel')
+
+    def load_projects(self, action, notice=''):
+        result = self.s.runner.list_projects(action['client'], self.s.browser_id)
+        if result['outcome'] != 'passed':
+            return self.clients(action, notice + result['detail'] + '\n\n')
+        action['project_candidates'] = result.get('project_candidates', [])
+        self.project_choices(action)
+        return self.projects(action, notice) if action['project_candidates'] else self.no_projects(action, notice)
+
+    def create_project(self, action):
+        client = action['client']
+        result = self.s.runner.project_form_options(client, self.s.browser_id)
+        if result['outcome'] != 'passed' or 'project_options' not in result:
+            return self.no_projects(action, result['detail'] + '\n\n')
+        continuation = {key: action[key] for key in ('account', 'suite_id', 'client', 'clients')}
+        project_action = {'kind': 'project', 'account': action['account'], 'selected': [client],
+                          'project_options': result['project_options'], 'report_return': continuation}
+        return self.h._show_project_choices(self.s, project_action)
+
+    def resume_after_project(self, continuation, project=None):
+        self.s.runner.begin_report_session(self.s.browser_id)
+        action = {'kind': 'report', **continuation}
+        if project is None:
+            return self.load_projects(action, 'Project creation canceled.\n\n')
+        action.update(project=project, project_candidates=[{'name': project}],
+                      projects=[{'name': project, 'reason': ''}])
+        return self.load_options(action)
+
     @staticmethod
     def submitted_reason(suite_id, status):
         kind = SEMIANNUAL_TYPES.get(suite_id)
@@ -164,7 +196,7 @@ class ReportFlow:
         suite_id = action['suite_id']
         if not suite_id:
             return self.actions(action)
-        if suite_id == 'report.details.verify':
+        if suite_id in {'report.details.verify', 'report.upload.attachment'}:
             return self.execute(action, {})
         if suite_id in SEMIANNUAL_IDS | {'report.annual.draft'}:
             if not action['report_options'].get('baseline_submitted'):
@@ -203,15 +235,10 @@ class ReportFlow:
     def details(self, action):
         suite_id = action['suite_id']
         if suite_id == 'report.upload.attachment':
-            if action['report_options'].get('has_attachment'):
-                return self.prompt(action, 'report-no-periods',
-                                   'This project already has an SF-424C attachment. Choose a project without one so the test can remove only its own file.',
-                                   'Choose another project', 'Cancel')
-            note = 'The check uses a sample SF-424C workbook and removes its test file afterward.'
-        else:
-            note = 'Required report sections, contact details, and certification use auto-generated test values.'
-            if suite_id in {'report.baseline.create', WORKFLOW_ID}:
-                note += ' A missing environmental clearance date uses today’s date.'
+            return self.execute(action, {})
+        note = 'Required report sections, contact details, and certification use auto-generated test values.'
+        if suite_id in {'report.baseline.create', WORKFLOW_ID}:
+            note += ' A missing environmental clearance date is selected after the project start date and before its end date.'
         return self.prompt(action, 'report-details',
                            f"Auto-generate values for the report on {action['project']}?\n{note}",
                            'Auto-generate values', 'Cancel')
@@ -233,7 +260,7 @@ class ReportFlow:
                 response=self.prompt(action,'report-retry',reply+'\nRetry continues on this same client and project.',
                                      'Retry failed step','Choose another report','Cancel')
             else:
-                reply='Grants reporting workflow completed for '+action['client']+' → '+action['project']+'.\n'+'\n'.join(workflow['labels'])
+                reply='Grants reporting workflow completed for '+action['client']+' → '+action['project']+'.\n'+'\n'.join(('Baseline completed.', 'Semiannual technical completed.', 'Semiannual financial completed.', 'Annual completed.'))
                 response=self.prompt(action,'report-done',reply,'Choose another report','Choose another project','Cancel')
                 action.pop('workflow_resume',None)
                 response['report_workflow_completed'] = True
@@ -257,13 +284,23 @@ class ReportFlow:
                                 'Retry failed step', 'Choose another report', 'Cancel')
             phase['report_form_closed'] = True
             return phase
+        suite_id = action['suite_id']
+        period = action.get('period') or {}
+        period_label = period.get('period', '')
+        year = period.get('year', '')
+        if year and year not in period_label:
+            period_label += ' ' + year
+        if suite_id == 'report.baseline.create':
+            reply = 'Baseline completed.'
+        elif suite_id in SEMIANNUAL_IDS:
+            reply = 'Semiannual ' + period['type'].lower() + ' report for ' + period_label + ' completed.'
+        elif suite_id == 'report.annual.draft':
+            reply = 'Annual report for ' + period_label + ' completed and downloaded.'
+        elif suite_id == 'report.upload.attachment':
+            operation = result.get('report_data', {}).get('attachment_operation')
+            reply = 'SF424C file replaced.' if operation == 'replaced' else 'SF424C file uploaded.'
         if progress:
-            suite_id=action['suite_id']
-            if suite_id=='report.baseline.create':message='Baseline report completed and downloaded.'
-            elif suite_id in SEMIANNUAL_IDS:message='Semiannual '+action['period']['type'].lower()+' report for '+action['period']['period']+' completed and downloaded.'
-            elif suite_id=='report.annual.draft':message='Annual report for '+action['period']['period']+' is already submitted.' if result.get('report_data',{}).get('active_step')=='Annual report already submitted' else 'Annual report for '+action['period']['period']+' saved as a draft.'
-            else:message='The selected report check completed.'
-            progress.emit(message,'milestone')
+            progress.emit('The selected report action completed.')
         action.pop('completed_steps', None)
         if action.get('after_baseline') and action['suite_id'] == 'report.baseline.create':
             action['suite_id'] = action.pop('after_baseline')
@@ -295,7 +332,22 @@ class ReportFlow:
         if answer == 'choose another report':
             return self.other_reports(action)
         phase = action['phase']
+        if phase == 'report-no-projects':
+            if answer == 'create project for this client':
+                return self.create_project(action)
+            if answer == 'switch client':
+                return self.start(action['suite_id'])
+            return self.no_projects(action)
         if phase == 'report-client':
+            if answer == 'create project for this client':
+                names = payload.get('client_names', [])
+                creatable = {client['name'] for client in action['clients'] if client.get('can_create_project')}
+                if (isinstance(names, list) and len(names) == 1 and isinstance(names[0], str)
+                        and names[0] in creatable):
+                    selected = {key: action[key] for key in ('kind', 'account', 'suite_id', 'clients')}
+                    selected['client'] = names[0]
+                    return self.create_project(selected)
+                return self.clients(action, 'Choose Create project beside the client you want.\n\n')
             names = payload.get('client_names', [text])
             allowed = {c['name'] for c in action['clients'] if not c['reason']}
             if not isinstance(names, list) or len(names) != 1 or not isinstance(names[0], str) or names[0] not in allowed:
@@ -304,15 +356,7 @@ class ReportFlow:
                 for key in ('project_status', 'project', 'report_options', 'period', 'completed_steps'):
                     action.pop(key, None)
             action['client'] = names[0]
-            result = self.s.runner.list_projects(names[0], self.s.browser_id)
-            if result['outcome'] != 'passed':
-                return self.clients(action, result['detail'] + '\n\n')
-            candidates = result.get('project_candidates', [])
-            action['project_candidates'] = candidates
-            self.project_choices(action)
-            if not candidates:
-                return self.clients(action, 'That client has no projects. Choose another client.\n\n')
-            return self.projects(action)
+            return self.load_projects(action)
         if phase == 'report-project':
             names = payload.get('project_names', [text])
             allowed = {p['name'] for p in action['projects'] if not p['reason']}

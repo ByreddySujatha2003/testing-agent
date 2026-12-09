@@ -1,9 +1,12 @@
 package tests;
 
 import base.AuthenticatedBaseTest;
-import com.microsoft.playwright.Download;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
+import com.microsoft.playwright.FileChooser;
 import com.microsoft.playwright.Locator;
 import com.microsoft.playwright.Page;
+import com.microsoft.playwright.Response;
 import com.microsoft.playwright.options.AriaRole;
 import java.io.IOException;
 import java.nio.file.Files;
@@ -165,7 +168,7 @@ public class ReportActionsTest extends AuthenticatedBaseTest {
         if (clearance.isVisible()) {
             page.getByRole(AriaRole.BUTTON, new Page.GetByRoleOptions().setName("Edit Project").setExact(true)).click();
             recordStep("Selecting environmental clearance and saving the project with Update.");
-            LocalDate selected = new ProjectPage(page).updateEnvironmentalClearanceDate(LocalDate.parse(input("CLEARANCE_DATE")));
+            LocalDate selected = new ProjectPage(page).updateEnvironmentalClearanceDate();
             reports.openProjectReports(input("PROJECT"));
             try { reports.assertEnvironmentalClearanceDate(selected); }
             catch (AssertionError error) { throw new IllegalStateException("QA_PROJECT_CLEARANCE_UPDATE_FAILED", error); }
@@ -255,9 +258,13 @@ public class ReportActionsTest extends AuthenticatedBaseTest {
     @Test
     public void completeAnnual() throws IOException {
         ManageReportsPage reports = openReports();
+        if (!baselineSubmitted()) throw new IllegalStateException("QA_REPORT_BASELINE_REQUIRED");
         Locator row = selectedRow("Annual");
         assertThat(row).hasCount(1);
-        if (!row.getByRole(AriaRole.CELL).nth(1).innerText().contains("Submitted")) {
+        boolean submitted = row.getByRole(AriaRole.CELL).nth(1).innerText().contains("Submitted");
+        if (submitted && !"true".equals(input("ALLOW_SUBMITTED")))
+            throw new IllegalStateException("QA_REPORT_ALREADY_SUBMITTED");
+        if (!submitted) {
             reports.fillSelectedAnnualDraft(input("PERIOD"));
             checkpoint("Submitting annual report");
             row.getByRole(AriaRole.BUTTON, new Locator.GetByRoleOptions().setName("Complete").setExact(true)).click();
@@ -330,27 +337,56 @@ public class ReportActionsTest extends AuthenticatedBaseTest {
     @Test
     public void checkAttachment() throws IOException {
         ManageReportsPage reports = openReports();
-        if (page.getByRole(AriaRole.BUTTON, new Page.GetByRoleOptions().setName("Replace").setExact(true)).count() > 0)
-            throw new IllegalStateException("QA_REPORT_ATTACHMENT_EXISTS");
-        Path initial = Path.of(base.QaEnvironment.reportValue("UPLOAD_PATH",
-                "src/test/resources/fixtures/financial-remarks.xlsx"));
-        Path replacement = initial.resolveSibling("sf-424c-replacement.xlsx");
-        Files.copy(Path.of("src/test/resources/fixtures/financial-remarks.xlsx"), replacement,
-                java.nio.file.StandardCopyOption.REPLACE_EXISTING);
-        checkpoint("Uploading SF-424C");
-        page.waitForFileChooser(reports::uploadButton).setFiles(initial);
-        assertThat(page.getByRole(AriaRole.BUTTON, new Page.GetByRoleOptions().setName("Replace").setExact(true))).isVisible();
-        page.waitForFileChooser(reports::replaceUplaodedFile).setFiles(replacement);
-        Download download = page.waitForDownload(reports::downloadUploadedFile);
-        Assert.assertNull(download.failure(), "The replaced SF-424C file did not download.");
-        reports.deleteUploadedFile();
-        reports.cancelFileDeletion();
-        assertThat(page.getByTitle("Download file")).isVisible();
-        reports.deleteUploadedFile();
-        reports.confirmfileDeletion();
-        assertThat(page.getByRole(AriaRole.BUTTON, new Page.GetByRoleOptions().setName("Upload").setExact(true))).isVisible();
-        completed.add("Attachment checked and removed");
-        checkpoint("Attachment checked and removed");
-        recordStep("Verified upload, replacement, download, cancellation, and removal of the test attachment.");
+        Path upload = Path.of(base.QaEnvironment.reportValue("UPLOAD_PATH",
+                "src/test/resources/fixtures/sf424c-budget.xlsx"));
+        Assert.assertTrue(Files.isRegularFile(upload), "The SF424C workbook is missing.");
+        boolean replacing = page.getByRole(AriaRole.BUTTON,
+                new Page.GetByRoleOptions().setName("Replace").setExact(true)).count() > 0;
+        String operation = replacing ? "replaced" : "uploaded";
+        checkpoint(replacing ? "Replacing SF424C file" : "Uploading SF424C file");
+        FileChooser chooser = page.waitForFileChooser(() -> {
+            if (replacing) reports.replaceUplaodedFile();
+            else reports.uploadButton();
+        });
+        Response response;
+        try {
+            response = page.waitForResponse(r -> r.request().method().equals("POST")
+                            && r.url().contains("/reports/v2/upload-sf424c/"),
+                    new Page.WaitForResponseOptions().setTimeout(60000), () -> chooser.setFiles(upload));
+        } catch (com.microsoft.playwright.TimeoutError error) {
+            throw new IllegalStateException("QA_REPORT_ATTACHMENT_NO_RESPONSE");
+        }
+        JsonObject body = new JsonObject();
+        try { body = JsonParser.parseString(response.text()).getAsJsonObject(); }
+        catch (RuntimeException ignored) {}
+        if (!response.ok() || (body.has("success") && body.get("success").isJsonPrimitive()
+                && !body.get("success").getAsBoolean())) {
+            String reason = "Grants returned HTTP " + response.status() + ".";
+            for (String key : List.of("message", "detail")) {
+                if (body.has(key) && body.get(key).isJsonPrimitive()) {
+                    reason = body.get(key).getAsString().replaceAll("[\\r\\n]+", " ");
+                    break;
+                }
+            }
+            throw new IllegalStateException("QA_REPORT_ATTACHMENT_REJECTED: "
+                    + reason.substring(0, Math.min(reason.length(), 400)));
+        }
+        String filename = upload.getFileName().toString();
+        try {
+            assertThat(page.getByText(filename, new Page.GetByTextOptions().setExact(true))).isVisible(
+                    new com.microsoft.playwright.assertions.LocatorAssertions.IsVisibleOptions().setTimeout(30000));
+            page.reload();
+            assertThat(page.getByText(filename, new Page.GetByTextOptions().setExact(true))).isVisible(
+                    new com.microsoft.playwright.assertions.LocatorAssertions.IsVisibleOptions().setTimeout(30000));
+            assertThat(page.getByRole(AriaRole.BUTTON,
+                    new Page.GetByRoleOptions().setName("Replace").setExact(true))).isVisible();
+        } catch (AssertionError error) {
+            throw new IllegalStateException("QA_REPORT_ATTACHMENT_NOT_PERSISTED");
+        }
+        active = "SF424C file " + operation;
+        writeRunData(Map.of("active_step", active, "completed_steps", completed,
+                "attachment_operation", operation, "attachment_filename", filename));
+        recordStep("SF424C file " + operation + "; verified it remains attached after reloading the project.");
+        captureDemoScreenshot("report-completed.jpg", List.of());
     }
 }

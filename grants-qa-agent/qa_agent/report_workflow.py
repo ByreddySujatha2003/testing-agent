@@ -63,7 +63,7 @@ def run_workflow(runner,client,project,fields,browser_id,resume=None,options=Non
         draft_key=key+'|draft'
         if not period.get('submitted') and draft_key not in completed:
             if progress:progress.emit('Filling the annual report for '+period['period']+'…')
-            run_id=runner.run_report('report.annual.draft',client,project,fields,period,browser_id,sections.get(draft_key,[]),allow_submitted=True)
+            run_id=runner.run_report('report.annual.draft',client,project,fields,period,browser_id,sections.get(draft_key,[]),allow_submitted=True,annual_draft_only=True)
             runs.append(run_id)
             result=runner.get_run_result(run_id)
             if result['outcome']!='passed':

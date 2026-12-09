@@ -85,7 +85,7 @@
       "bad UEI"
     ],
     "verifies": "The create form rejects both malformed UEI examples.",
-    "fixture": "dedicated QA client and fresh login state",
+    "fixture": "Uses an available client in the signed-in account. Checks both malformed UEI values without creating a project.",
     "assertion": "Malformed UEI validation",
     "title": "Reject an invalid UEI",
     "summary": "The project form should reject invalid Unique Entity Identifiers.",
@@ -95,17 +95,17 @@
   {
     "id": "project.create.cancel",
     "class": "tests.ProjectTest",
-    "method": "cancelDiscardsUnsavedProjectName",
+    "method": "cancelFilledProjectForm",
     "invocations": 1,
     "aliases": [
       "cancel creating a project",
       "discard a new project draft"
     ],
-    "verifies": "Canceling and reopening the create form clears the draft project name.",
+    "verifies": "The unsaved project was absent after reopening the client, and the new form returned to its original values.",
     "fixture": "dedicated QA client and fresh login state",
-    "assertion": "Unsaved name is discarded on create-form cancel",
+    "assertion": "Grants did not discard the unsaved project draft.",
     "title": "Cancel a new project",
-    "summary": "An unsaved project name should clear when the form is reopened.",
+    "summary": "Fill a project draft, cancel without saving, and verify no project was created.",
     "area": "Projects",
     "auth": "credentials"
   },
@@ -225,7 +225,7 @@
   {
     "id": "client.create.cancel",
     "title": "Cancel the client form",
-    "summary": "Fill a draft, cancel it, and verify it was never saved.",
+    "summary": "Fill every client field, cancel without saving, and verify no client was created.",
     "area": "Clients",
     "class": "tests.ClientsTest",
     "method": "cancelFilledClientForm",
@@ -234,7 +234,7 @@
       "Cancel the client form",
       "Discard an unsaved client name"
     ],
-    "verifies": "The draft was absent after reopening Manage Clients, and a fresh form had an empty name field.",
+    "verifies": "No client was created after Cancel, and every field returned to its original value in a fresh form.",
     "fixture": "Fills a uniquely named draft in the selected Grants account.",
     "assertion": "Grants did not discard the draft after Cancel.",
     "auth": "credentials",
@@ -446,7 +446,7 @@
   {
     "id": "dashboard.session.logout",
     "title": "Sign out of Grants",
-    "summary": "Sign in with the selected account in an isolated browser, sign out, and verify Grants requires sign-in again.",
+    "summary": "Sign out of the current Grants session and verify that the dashboard requires sign-in again.",
     "area": "Dashboard",
     "class": "tests.SignOutTest",
     "method": "logOut",
@@ -456,15 +456,15 @@
       "Test sign out",
       "Test logout"
     ],
-    "verifies": "The isolated Grants session returned to sign-in and required sign-in again when reopening the dashboard.",
-    "fixture": "Uses the selected account credentials in a fresh browser session and leaves the agent's saved login intact.",
+    "verifies": "Grants returned to sign-in and required sign-in again when reopening the dashboard.",
+    "fixture": "Requires the current window’s Grants login. The agent account stays selected; use Check sign-in before performing further Grants actions.",
     "assertion": "Grants did not return to sign-in or allowed dashboard access after sign-out.",
     "auth": "credentials"
   },
   {
     "id": "profile.phone.update",
     "title": "Update profile",
-    "summary": "Read the names from Profile and save the same last name with a unique two-digit suffix.",
+    "summary": "Save a unique last-name suffix and a randomly generated valid-format USA test phone number.",
     "area": "Profile",
     "class": "tests.ProfileTest",
     "method": "updateGeneratedProfileDetails",
@@ -475,9 +475,9 @@
       "Test profile update",
       "Run the profile update suite"
     ],
-    "verifies": "The last name kept its existing base and saved a new two-digit suffix. First name, email, and phone stayed unchanged.",
-    "fixture": "Reads the actual first and last name fields on Profile. Appends two digits, or replaces the final two digits if already present. Leaves the change saved.",
-    "assertion": "Grants did not save the last-name suffix while preserving the other profile values.",
+    "verifies": "The new last-name suffix and generated USA phone number persisted after reopening Profile. First name and email stayed unchanged.",
+    "fixture": "Reads the existing profile, updates the last-name suffix and phone number, and leaves both changes saved.",
+    "assertion": "Grants did not preserve the updated last-name suffix and phone number after reopening Profile.",
     "auth": "credentials"
   },
   {
@@ -499,17 +499,17 @@
   {
     "id": "profile.edit.cancel",
     "title": "Cancel profile editing",
-    "summary": "Cancel returns to the dashboard.",
+    "summary": "Edit profile names and phone, cancel without saving, and verify the original values after reopening.",
     "area": "Profile",
     "class": "tests.ProfileTest",
-    "method": "cancelButton",
+    "method": "cancelFilledProfileForm",
     "invocations": 1,
     "aliases": [
       "Cancel profile editing"
     ],
-    "verifies": "Cancel returns to the dashboard.",
+    "verifies": "Unsaved profile changes were discarded; all original values remained after reopening.",
     "fixture": "Uses the Grants account you signed in with.",
-    "assertion": "Cancel profile editing",
+    "assertion": "Grants did not discard unsaved profile edits.",
     "auth": "credentials"
   },
   {
@@ -1030,35 +1030,38 @@
   },
   {
     "id": "report.annual.draft",
-    "title": "Create annual report drafts",
-    "summary": "Choose a client, project, and annual reporting period, then fill and save its draft.",
+    "title": "Complete annual report",
+    "summary": "Choose a client, project, and annual reporting period, then fill, submit, and download its report.",
     "area": "Reports",
     "class": "tests.ReportActionsTest",
-    "method": "draftAnnual",
+    "method": "completeAnnual",
     "invocations": 1,
     "aliases": [
-      "Create annual report drafts"
+      "Create annual report drafts",
+      "Complete annual report",
+      "Complete an annual report"
     ],
-    "verifies": "The selected annual report draft was filled and saved.",
+    "verifies": "The selected annual report was submitted and its download was verified.",
     "fixture": "Choose a client and project in Grants QA. The action works only on that selected project.",
-    "assertion": "Create annual report drafts",
+    "assertion": "The selected annual report could not be completed and downloaded.",
     "auth": "credentials",
     "timeout_seconds": 1200
   },
   {
     "id": "report.upload.attachment",
-    "title": "Upload and replace an SF-424C file",
-    "summary": "The attachment is uploaded, replaced, downloaded, and removed.",
+    "title": "Upload or replace SF424C file",
+    "summary": "Upload an SF424C workbook, or replace the existing file, and keep it attached to the selected project.",
     "area": "Reports",
     "class": "tests.ReportActionsTest",
     "method": "checkAttachment",
     "invocations": 1,
     "aliases": [
-      "Upload and replace an SF-424C file"
+      "Upload and replace an SF-424C file",
+      "Upload or replace SF424C file"
     ],
-    "verifies": "The attachment is uploaded, replaced, downloaded, and removed.",
+    "verifies": "The SF424C file is uploaded or replaced and remains attached after reloading the project.",
     "fixture": "Choose a client and project in Grants QA. The action works only on that selected project.",
-    "assertion": "Upload and replace an SF-424C file",
+    "assertion": "The SF424C file could not be uploaded or replaced.",
     "auth": "credentials",
     "timeout_seconds": 1200
   },

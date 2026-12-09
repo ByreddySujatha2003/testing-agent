@@ -13,7 +13,10 @@ LABELS = [
     'Semiannual financial report for Apr 2027 completed and downloaded.',
     'Annual report for Final Annual Report completed, submitted, and downloaded.',
 ]
-SUMMARY = 'Grants reporting workflow completed for Client 207 → Project 2022.\n' + '\n'.join(LABELS)
+SUMMARY = 'Grants reporting workflow completed for Client 207 → Project 2022.\n' + '\n'.join([
+    'Baseline completed.', 'Semiannual technical completed.',
+    'Semiannual financial completed.', 'Annual completed.',
+])
 STATIC = Path(__file__).resolve().parents[1] / 'qa_agent/static'
 
 

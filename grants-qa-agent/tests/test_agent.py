@@ -354,7 +354,7 @@ class RunnerTests(unittest.TestCase):
             runner.update_client(baseline["name"], baseline | {"name": "QA Client 4827"}, baseline, "test-browser")
         self.assertEqual(run.call_args.kwargs["client_fields"]["name"], "QA Client 4827")
 
-    def test_sign_out_uses_fresh_credentials_and_preserves_the_saved_session(self):
+    def test_sign_out_invalidates_the_saved_grants_session(self):
         with tempfile.TemporaryDirectory() as temp:
             env = {"GRANTS_URL": "https://qa.example.test", "GRANTS_EMAIL": "qa@example.test",
                    "GRANTS_PASSWORD": "fixture-password"}
@@ -380,19 +380,18 @@ class RunnerTests(unittest.TestCase):
                     patch("qa_agent.runner.subprocess.Popen", side_effect=launch_fresh_login), \
                     patch("qa_agent.runner.read_report", return_value={"outcome": "passed"}):
                 runner._execute(suite, "tests.SignOutTest#logOut", folder)
-            self.assertEqual(auth.read_text(), '{"cookies":[],"origins":[]}')
-            self.assertEqual(auth.with_suffix(".owner").read_text(),
-                             runner._auth_identity(identity, auth))
+            self.assertFalse(auth.exists())
+            self.assertFalse(auth.with_suffix(".owner").exists())
 
-    def test_sign_out_requires_credentials_without_a_saved_session(self):
+    def test_sign_out_requires_an_existing_login(self):
         with tempfile.TemporaryDirectory() as temp:
             runner = Runner(Catalog(), {"GRANTS_URL": "https://qa.example.test"}, Path(temp))
             folder = Path(temp) / "run"
             folder.mkdir()
             result = runner._execute(Catalog().require("dashboard.session.logout"),
                                      "tests.SignOutTest#logOut", folder)
-            self.assertEqual(result["stage"], "credentials")
-            self.assertIn("GRANTS_EMAIL and GRANTS_PASSWORD", result["detail"])
+            self.assertEqual(result["stage"], "authentication")
+            self.assertEqual(result["detail"], "Cannot sign out because no user is logged in.")
 
     def test_only_positive_sign_in_receives_agent_credentials(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -999,7 +998,7 @@ class PublicWebTests(unittest.TestCase):
         self.assertEqual(session.client_action['phase'], 'confirm')
         session.runner.delete_selected_clients.assert_not_called()
 
-    def test_parallel_matching_sign_ins_share_only_the_account_authentication(self):
+    def test_parallel_matching_sign_ins_keep_independent_authentication(self):
         with tempfile.TemporaryDirectory() as temp:
             origin = "https://qa.example.test"
             email = "shared@example.test"
@@ -1034,13 +1033,14 @@ class PublicWebTests(unittest.TestCase):
                     second_result = pool.submit(second.sign_in)
                     release.set()
                     self.assertIn("Passed", first_result.result(timeout=2))
-                    self.assertIn("Reused", second_result.result(timeout=2))
-                self.assertEqual(execute.call_count, 1)
+                    self.assertIn("Passed", second_result.result(timeout=2))
+                self.assertEqual(execute.call_count, 2)
                 self.assertIn("Sign-in rejected", wrong.sign_in())
-            self.assertEqual(first.runner.saved_auth_path(), second.runner.saved_auth_path())
+            self.assertNotEqual(first.runner.saved_auth_path(), second.runner.saved_auth_path())
             self.assertFalse(wrong.runner.has_saved_auth())
             self.assertTrue(app.state(first)["runs"])
-            self.assertEqual(app.state(second)["runs"], [])
+            self.assertTrue(app.state(second)["runs"])
+            self.assertNotEqual(app.state(first)["runs"][0]["run_id"], app.state(second)["runs"][0]["run_id"])
 
     def test_profile_checks_authenticate_with_selected_agent_credentials(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -1172,7 +1172,7 @@ class PublicWebTests(unittest.TestCase):
             folder = first.runner.storage
             first.use_default()
             self.assertFalse(folder.exists())
-            self.assertEqual(first.runner.auth_storage, default.auth_storage)
+            self.assertNotEqual(first.runner.auth_storage, default.auth_storage)
             self.assertNotEqual(first.runner.storage, second.runner.storage)
 
     def test_public_origin_requires_owner_only_credentials(self):

@@ -58,7 +58,10 @@ def apply_password_change(session, email, origin, password):
         auth = session.runner.saved_auth_path(origin)
         auth.unlink(missing_ok=True)
         auth.with_suffix('.owner').unlink(missing_ok=True)
-    account_auth = session.app.configured_auth if configured else session.personal_auth
+    account_auth = session.configured_auth if configured else session.personal_auth
     if account_auth is not None:
         account_auth.verified_key = None
+    worker = getattr(session.runner, 'browser_session', None)
+    if worker is not None:
+        worker.accept_password_change()
     return configured

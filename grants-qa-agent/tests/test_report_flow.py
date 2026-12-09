@@ -45,13 +45,30 @@ class ReportFlowTests(unittest.TestCase):
         self.open_project()
         self.choose(message='technical')
         self.choose(project_names=['Technical — Apr 2027'])
-        self.choose(message='Auto-generate values')
+        response = self.choose(message='Auto-generate values')
+        self.assertEqual(response['reply'], 'Semiannual technical report for Apr 2027 completed.')
         args=self.s.runner.run_report.call_args.args
         self.assertEqual(args[:3],('report.semiannual.create','Client 2071','Project 1022'))
         self.assertEqual(args[4:6],(self.period,'browser-one'))
         self.assertIn('email',args[3])
         self.s.runner.create_project.assert_not_called()
         self.s.runner.create_named_client.assert_not_called()
+
+    def test_individual_annual_dispatches_completion_and_only_allows_submitted_for_download_retry(self):
+        period = {'type': 'Annual', 'year': '2027', 'period': 'Final Annual Report'}
+        runner = MagicMock()
+        runner.catalog = Catalog()
+        runner._client_name.side_effect = lambda value, *args: value
+        for completed, draft_only, expected_method, allowed in (
+                ((), False, 'completeAnnual', 'false'),
+                (['Annual report submitted'], False, 'completeAnnual', 'true'),
+                ((), True, 'draftAnnual', 'false')):
+            with self.subTest(completed=completed, draft_only=draft_only):
+                run_report(runner, 'report.annual.draft', 'Client', 'Project', generated_report_fields(),
+                           period, 'browser', completed, annual_draft_only=draft_only)
+                suite = runner._run.call_args.args[0]
+                self.assertEqual(suite['method'], expected_method)
+                self.assertEqual(runner._run.call_args.kwargs['report_fields']['allow_submitted'], allowed)
 
     def test_report_picker_starts_one_report_browser_without_separate_auth_run(self):
         self.s.runner.has_saved_auth.side_effect=[False,True]
@@ -96,7 +113,9 @@ class ReportFlowTests(unittest.TestCase):
         self.assertTrue(final['report_workflow_completed'])
         self.assertEqual(final['report_workflow_id'], scope)
         self.assertEqual(self.s.runner.progress_context.snapshot()['report_workflow_id'], scope)
-        self.assertEqual(final['reply'], 'Grants reporting workflow completed for Client 2071 → Project 1022.\n' + '\n'.join(labels))
+        self.assertEqual(final['reply'], 'Grants reporting workflow completed for Client 2071 → Project 1022.\n'
+                         'Baseline completed.\nSemiannual technical completed.\n'
+                         'Semiannual financial completed.\nAnnual completed.')
 
     def test_missing_baseline_keeps_project_and_offers_prerequisite(self):
         self.s.runner.report_options.return_value['report_data']['baseline_submitted']=False
@@ -129,7 +148,7 @@ class ReportFlowTests(unittest.TestCase):
         self.assertEqual(response['client_action']['projects'][0]['reason'], 'Baseline already submitted.')
 
     def test_reports_only_offer_auto_generate_and_reject_old_manual_forms(self):
-        for suite in ('report.baseline.create', 'report.flow.full', 'report.upload.attachment'):
+        for suite in ('report.baseline.create', 'report.flow.full'):
             response = self.open_project(suite)
             self.assertEqual(list(response['client_action']['options']), ['Auto-generate values', 'Cancel'])
             for old_choice in ('Enter my details', 'Choose my workbook'):
@@ -175,11 +194,27 @@ class ReportFlowTests(unittest.TestCase):
         self.choose(client_names=[{}])
         self.assertEqual(self.s.client_action['phase'],'report-client')
 
-    def test_existing_attachment_is_preserved(self):
-        self.s.runner.report_options.return_value['report_data']['has_attachment']=True
-        response=self.open_project('report.upload.attachment')
-        self.assertIn('already has',response['reply'])
-        self.s.runner.run_report.assert_not_called()
+    def test_attachment_executes_after_project_selection_without_asking_for_report_values(self):
+        for exists, operation in ((False, 'uploaded'), (True, 'replaced')):
+            with self.subTest(existing_attachment=exists):
+                self.s.runner.run_report.reset_mock()
+                self.s.runner.report_options.return_value['report_data']['has_attachment'] = exists
+                self.s.chat.get_result.return_value = {'outcome': 'passed', 'report_data': {'attachment_operation': operation}}
+                response = self.open_project('report.upload.attachment')
+                self.assertEqual(response['reply'], 'SF424C file ' + operation + '.')
+                self.assertEqual(self.s.client_action['phase'], 'report-done')
+                self.s.runner.run_report.assert_called_once_with('report.upload.attachment', 'Client 2071', 'Project 1022',
+                                                               {}, None, 'browser-one', [])
+                self.assertNotIn('Auto-generate values', str(response))
+
+    def test_attachment_failure_and_retry_stay_on_selected_project_without_report_fields(self):
+        self.s.chat.get_result.return_value = {'outcome': 'failed', 'detail': 'Upload rejected.'}
+        self.open_project('report.upload.attachment')
+        self.assertEqual(self.s.client_action['phase'], 'report-retry')
+        self.s.chat.get_result.return_value = {'outcome': 'passed', 'report_data': {'attachment_operation': 'uploaded'}}
+        response = self.choose(message='Retry failed step')
+        self.assertEqual(response['reply'], 'SF424C file uploaded.')
+        self.assertEqual(self.s.runner.run_report.call_args.args[1:4], ('Client 2071', 'Project 1022', {}))
 
     def test_fields_and_resume_values_are_validated_before_run(self):
         fields=generated_report_fields()

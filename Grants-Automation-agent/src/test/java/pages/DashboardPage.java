@@ -56,6 +56,8 @@ public class DashboardPage {
 	}
 
 	public void enterFullScreen() {
+        // Chrome rejects Fullscreen API requests from a background automation window.
+        page.bringToFront();
 		Locator header = page.getByRole(AriaRole.BANNER);
 		Locator enter = header.getByTitle("Enter Full Screen", new Locator.GetByTitleOptions().setExact(true));
 		assertThat(enter).isVisible();
@@ -64,6 +66,7 @@ public class DashboardPage {
 	}
 
 	public void exitFullScreen() {
+        page.bringToFront();
 		Locator header = page.getByRole(AriaRole.BANNER);
 		Locator exit = header.getByTitle("Exit Full Screen", new Locator.GetByTitleOptions().setExact(true));
 		assertThat(exit).isVisible();

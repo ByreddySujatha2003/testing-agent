@@ -12,7 +12,7 @@ OVERLAYS = {
     "UnauthenticatedBaseTest.java": "base",
     "QaEnvironment.java": "base", "ReportFieldGuard.java": "base", "DatePicker.java": "base", "AuthSetup.java": "tests", "SignOutTest.java": "tests",
     "ReportActionsTest.java": "tests", "ReportSessionTest.java": "tests", "AgentRecoveryTest.java": "tests",
-    "AgentPasswordChangeTest.java": "tests",
+    "AgentPasswordChangeTest.java": "tests", "AgentSessionTest.java": "tests", "AgentInput.java": "base",
 }
 UNAUTHENTICATED_TESTS = frozenset({"tests.LoginTest", "tests.ForgotTest", "tests.AgentRecoveryTest"})
 TEST_EXTENSIONS = {
@@ -122,6 +122,11 @@ def stage_checkout(repo, workspace):
         if name == "utils/ScreenshotUtil.java":
             source = replace_once(source, '"test-output/screenshots/"',
                                   'System.getProperty("qa.screenshot.dir", "test-output/screenshots") + "/"')
+        # Per-action inputs must be refreshed in the persistent worker, rather than frozen in its environment.
+        source = re.sub(r'System\.getenv\(\)\.getOrDefault\("((?:QA_NEW_CLIENT_|QA_PROJECT_|QA_RECOVERY_)[A-Z_]+)", ([^\n]+?)\)',
+                        r'base.QaEnvironment.actionValue("\1", \2)', source)
+        source = re.sub(r'System\.getenv\("((?:QA_NEW_CLIENT_|QA_PROJECT_|QA_RECOVERY_)[A-Z_]+)"\)',
+                        r'base.QaEnvironment.actionValue("\1", null)', source)
         destination = workspace / SOURCE / name
         destination.parent.mkdir(parents=True, exist_ok=True)
         destination.write_text(source)

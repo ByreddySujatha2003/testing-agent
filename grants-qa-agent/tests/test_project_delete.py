@@ -171,7 +171,7 @@ class ProjectDeletionBrowserTests(unittest.TestCase):
                         origin=f'http://127.0.0.1:{server.server_port}'
                         page.goto(origin)
                         page.locator('#auth-button').click();page.locator('#use-default').click()
-                        expect(page.locator('#auth-status')).to_have_text('Configured account')
+                        expect(page.locator('#auth-status')).to_have_text('Configured')
                         page.locator('details[data-area="Projects"] > summary').click()
                         action=page.get_by_role('button',name='Delete a project',exact=True)
                         action.click()
@@ -191,7 +191,8 @@ class ProjectDeletionBrowserTests(unittest.TestCase):
                         page.get_by_role('radio',name='Project B',exact=True).check()
                         page.get_by_role('button',name='Continue',exact=True).last.click()
                         expect(page.get_by_text('Delete Project B from Client B?',exact=False)).to_be_visible()
-                        response=page.request.post(origin+'/api/chat',headers={'Origin':origin},data={
+                        response=page.request.post(origin+'/api/chat',headers={'Origin':origin,
+                            'X-Grants-Session':page.evaluate('windowSession')},data={
                             'message':'Confirm deletion','client_action':stale})
                         self.assertEqual(response.status,400)
                         self.assertEqual(deleted,[])

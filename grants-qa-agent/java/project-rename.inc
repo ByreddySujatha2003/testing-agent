@@ -186,7 +186,7 @@
         project.createProjectButton();
         fillProjectText(project);
         if ("true".equals(System.getenv("QA_PROJECT_AUTO_DATES"))) {
-            project.selectProjectDates(java.time.LocalDate.parse(System.getenv("QA_PROJECT_START")),
+            selectGeneratedProjectDates(java.time.LocalDate.parse(System.getenv("QA_PROJECT_START")),
                     java.time.LocalDate.parse(System.getenv("QA_PROJECT_END")),
                     java.time.LocalDate.parse(System.getenv("QA_PROJECT_AWARD_RECEIVED")));
         } else {
@@ -218,6 +218,25 @@
         assertThat(projectTitle(name)).hasCount(1);
         recordStep("Found the saved project after reopening the selected client's project list.");
         captureProjectRow(name, client, "project-created.jpg");
+    }
+
+    private void selectGeneratedProjectDates(java.time.LocalDate start, java.time.LocalDate end,
+            java.time.LocalDate award) {
+        try {
+            base.DatePicker dates = new base.DatePicker(page);
+            java.time.LocalDate selectedStart = dates.set(projectDateButton("Period of Performance Start Date"), start, null, null);
+            java.time.LocalDate first = java.time.LocalDate.of(selectedStart.getYear(), 4, 1);
+            while (!first.isAfter(selectedStart)) first = first.plusMonths(6);
+            java.time.LocalDate minimumEnd = first.plusDays(90);
+            java.time.LocalDate selectedEnd = dates.set(projectDateButton("Period of Performance End Date"),
+                    end, minimumEnd, first.plusMonths(12).minusDays(1));
+            dates.set(projectDateButton("Award Received Date"), award, selectedStart, selectedEnd);
+            recordStep("Selected project dates covering two or three April/October reporting periods.");
+        } catch (IllegalStateException error) {
+            if ("QA_DATE_UNAVAILABLE".equals(error.getMessage()))
+                throw new IllegalStateException("QA_PROJECT_REPORT_RANGE_UNAVAILABLE", error);
+            throw error;
+        }
     }
 
     private void fillProjectText(ProjectPage project) {
@@ -453,4 +472,32 @@
 
     private Locator projectTitle(String name) {
         return page.getByTitle(name, new Page.GetByTitleOptions().setExact(true));
+    }
+
+    @Test
+    public void cancelFilledProjectForm() {
+        String client = System.getProperty("grants.test.client");
+        ProjectPage project = openProjectForClient(client);
+        waitForProjectList();
+        String draftName = "Unsaved Project " + System.getProperty("qa.run.id");
+        assertThat(projectRows(draftName)).hasCount(0);
+        project.createProjectButton();
+        java.util.Map<String, String> original = readProjectValues();
+        project.projectName(draftName);
+        project.description("Unsaved project cancellation test");
+        project.awardIdNumber("DRAFT-" + System.getProperty("qa.run.id").toUpperCase(java.util.Locale.ROOT));
+        project.ueiNumber(java.util.UUID.randomUUID().toString().replace("-", "").substring(0, 12).toUpperCase(java.util.Locale.ROOT));
+        projectForm().locator("#awardStatus").selectOption(projectStatusOptions().first().getAttribute("value"));
+        assertThat(page.locator("#projectName")).hasValue(draftName);
+        assertThat(page.locator("#description")).hasValue("Unsaved project cancellation test");
+        recordStep("Filled project name, description, award ID, UEI and status without saving.");
+        project.cancelButton();
+        assertThat(page.locator("#projectName")).isHidden();
+        openProjectForClient(client);
+        waitForProjectList();
+        assertThat(projectRows(draftName)).hasCount(0);
+        project.createProjectButton();
+        org.testng.Assert.assertEquals(readProjectValues(), original);
+        project.cancelButton();
+        recordStep("Reopened the client and verified no project was created; all draft form values were discarded.");
     }

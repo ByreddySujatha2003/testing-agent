@@ -34,32 +34,52 @@ class RecoveryRun:
         self.new_password = None
         self.validation_messages = []
         self.applied = False
-        self.directory = tempfile.TemporaryDirectory(prefix='grants-recovery-')
-        workspace = Path(self.directory.name)
-        stage_checkout(runner.repo, workspace)
-        # The same ForgotPage methods as the Java resetPasswordEndtoEnd test.
-        env = runner.environment()
-        for key in tuple(env):
-            if key.startswith(('OPENAI_', 'GEMMA_', 'QA_', 'GRANTS_')):
-                env.pop(key, None)
-        env.update(GRANTS_URL=runner._origin(), QA_RECOVERY_EMAIL=email)
-        target = 'tests.AgentPasswordChangeTest#changePassword' if operation == 'change' else 'tests.AgentRecoveryTest#recoverPassword'
-        command = ['mvn', '-B', '-q', '-Dstyle.color=never', '-DforkCount=0', '-Dtest=' + target,
-                   '-Dqa.workflow.visible=false', '-Dqa.client.cancel.visible=false', f'-Dqa.extent.report={workspace / "recovery-report.html"}',
-                   f'-Dqa.screenshot.dir={workspace / "screenshots"}', 'test']
-        self.process = subprocess.Popen(command, cwd=workspace, env=env, stdin=subprocess.PIPE,
-                                        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
-                                        bufsize=1, start_new_session=True)
-        if operation == 'change':
-            settings = runner.environment()
-            self.process.stdin.write(json.dumps({'email': email, 'password': settings.get('GRANTS_PASSWORD', '')}) + '\n')
-            self.process.stdin.flush()
+        self.worker = getattr(runner, 'browser_session', None)
+        self.finished = threading.Event()
+        self.runner = runner
+        if self.worker is not None:
+            self.interactive = self.worker.begin_interactive(email, operation)
+            self.process = self.worker.process
+            self.directory = None
+        else:
+            self.directory = tempfile.TemporaryDirectory(prefix='grants-recovery-')
+            workspace = Path(self.directory.name)
+            stage_checkout(runner.repo, workspace)
+            # The same ForgotPage methods as the Java resetPasswordEndtoEnd test.
+            env = runner.environment()
+            for key in tuple(env):
+                if key.startswith(('OPENAI_', 'GEMMA_', 'QA_', 'GRANTS_')):
+                    env.pop(key, None)
+            env.update(GRANTS_URL=runner._origin(), QA_RECOVERY_EMAIL=email)
+            target = 'tests.AgentPasswordChangeTest#changePassword' if operation == 'change' else 'tests.AgentRecoveryTest#recoverPassword'
+            command = ['mvn', '-B', '-q', '-Dstyle.color=never', '-DforkCount=0', '-Dtest=' + target,
+                       '-Dqa.workflow.visible=false', '-Dqa.client.cancel.visible=false', f'-Dqa.extent.report={workspace / "recovery-report.html"}',
+                       f'-Dqa.screenshot.dir={workspace / "screenshots"}', 'test']
+            command.insert(-1, '-Dqa.browser.headless=true' if runner.headless else '-Dqa.browser.visible=true')
+            self.process = subprocess.Popen(command, cwd=workspace, env=env, stdin=subprocess.PIPE,
+                                            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
+                                            bufsize=1, start_new_session=True)
+            if operation == 'change':
+                settings = runner.environment()
+                self.process.stdin.write(json.dumps({'email': email, 'password': settings.get('GRANTS_PASSWORD', '')}) + '\n')
+                self.process.stdin.flush()
         threading.Thread(target=self._read, daemon=True).start()
         threading.Thread(target=self._deadline, daemon=True).start()
 
+    def _lines(self):
+        if getattr(self, 'worker', None) is None:
+            yield from self.process.stdout
+            return
+        while True:
+            event = self.interactive['events'].get()
+            if event.get('worker_finished') or event.get('worker_closed'):
+                self.finished.set()
+                return
+            yield 'QA_RECOVERY_EVENT ' + json.dumps(event)
+
     def _read(self):
         try:
-            for line in self.process.stdout:
+            for line in self._lines():
                 if 'QA_RECOVERY_EVENT ' in line:
                     event = json.loads(line.split('QA_RECOVERY_EVENT ', 1)[1])
                     if event.get('phase') in {'otp', 'password', 'done', 'error', 'cooldown', 'ready'}:
@@ -83,8 +103,10 @@ class RecoveryRun:
                             self.validation_messages = event.get('validation_messages', []) if self.phase == 'password' else []
                             if self.phase in {'otp', 'password', 'error'}:
                                 self.new_password = None
-                        if event['phase'] == 'done' and getattr(self, 'on_done', None):
+                        if event['phase'] == 'done' and getattr(self, 'worker', None) is None and getattr(self, 'on_done', None):
                             self.on_done(self)
+            if self.phase == 'done' and getattr(self, 'worker', None) is not None and getattr(self, 'on_done', None):
+                self.on_done(self)
             with self.lock:
                 if self.phase not in {'done', 'error', 'canceled'}:
                     self.phase = 'error'
@@ -95,7 +117,10 @@ class RecoveryRun:
 
     def _deadline(self):
         try:
-            self.process.wait(timeout=900)
+            if getattr(self, 'worker', None) is None:
+                self.process.wait(timeout=900)
+            elif not self.finished.wait(900):
+                raise subprocess.TimeoutExpired('password action', 900)
         except subprocess.TimeoutExpired:
             self.close()
             with self.lock:
@@ -173,6 +198,15 @@ class RecoveryRun:
             self.new_password = None
             self.validation_messages = []
             self.phase, self.message = 'canceled', 'Password recovery canceled.'
+        if getattr(self, 'worker', None) is not None:
+            if not self.finished.is_set() and self.worker._interactive is self.interactive:
+                try:
+                    self.worker.send_private({'action': 'cancel'})
+                    if not self.finished.wait(10):
+                        self.worker.close()
+                except (OSError, ValueError):
+                    self.worker.close()
+            return
         if self.process.poll() is None:
             try:
                 os.killpg(self.process.pid, signal.SIGTERM)
